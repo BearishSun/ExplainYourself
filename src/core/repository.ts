@@ -394,9 +394,19 @@ export class Repository {
 					continue;
 				}
 
+				const mode = diff.oldMode ?? diff.newMode ?? '100644';
+				const allRemoved = diff.hunks.every((h) => h.lines.every((l) => l.type !== '-' || lines.has(l)));
+				if (diff.newPath === null && allRemoved) {
+					// Staging every line of a deleted file stages the deletion, not an empty file.
+					before.push(addedIntent ? { path: rel, mode: '0', sha: '' } : { path: rel, mode, sha: diff.oldSha! });
+					after.push({ path: rel, mode: '0', sha: '' });
+					touched.push(rel);
+					derived.set(rel, null);
+					continue;
+				}
+
 				const base = (await this.readBlob(diff.oldSha)).toString('latin1');
 				const content = Buffer.from(applyForward(base, diff.hunks, lines), 'latin1');
-				const mode = diff.oldMode ?? diff.newMode ?? '100644';
 				const sha = await this.writeBlob(content);
 				before.push(addedIntent ? { path: rel, mode: '0', sha: '' } : { path: rel, mode, sha: diff.oldSha! });
 				after.push({ path: rel, mode, sha });

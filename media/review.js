@@ -253,13 +253,41 @@
 
 		if (revealId) {
 			const target = root.querySelector(`[data-section="${revealId}"]`);
+			const anchored = stageAnchor?.id === revealId;
 			revealId = null;
 			if (target) {
 				target.closest('details')?.setAttribute('open', '');
-				target.scrollIntoView({ block: 'center' });
+				if (!anchored) {
+					target.scrollIntoView({ block: 'center' });
+				}
 				target.classList.add('flash');
 			}
 		}
+		alignToStageAnchor();
+	}
+
+	/** How long after a Stage click the next section's Stage button is kept under the pointer. */
+	const STAGE_ANCHOR_MS = 3000;
+	/**
+	 * Where the last clicked Stage button was, and the section that opened next. Re-renders while staging
+	 * settles keep that section's Stage button at the same height, so repeated clicks stage one section after
+	 * another. Scrolling or typing ends it.
+	 */
+	let stageAnchor = /** @type {{ y: number; until: number; id?: string } | null} */ (null);
+
+	function alignToStageAnchor() {
+		if (!stageAnchor?.id || Date.now() > stageAnchor.until) {
+			return;
+		}
+		const card = root.querySelector(`[data-section="${stageAnchor.id}"]`);
+		const target = card?.querySelector('[data-stage]') ?? card;
+		if (target) {
+			scroller().scrollTop += target.getBoundingClientRect().top - stageAnchor.y;
+			scrollTop = scroller().scrollTop;
+		}
+	}
+	for (const event of ['wheel', 'keydown', 'touchstart']) {
+		window.addEventListener(event, () => (stageAnchor = null), { passive: true });
 	}
 
 	/** Shows the findings of a section in a popup below its warning icon, as wide as the panel. */
@@ -360,6 +388,8 @@
 		root.querySelectorAll('[data-stage]').forEach((b) =>
 			b.addEventListener('click', (e) => {
 				e.preventDefault();
+				// The next section opens after staging; its Stage button takes this one's place under the pointer.
+				stageAnchor = { y: b.getBoundingClientRect().top, until: Date.now() + STAGE_ANCHOR_MS };
 				run('explainYourself.stageSection', /** @type {HTMLElement} */ (b).dataset.stage);
 			})
 		);
@@ -561,6 +591,9 @@
 			vscode.postMessage({ type: 'rendered', buttons: [...root.querySelectorAll('button')].map((b) => (b.textContent ?? '').trim()) });
 		} else if (m.type === 'reveal') {
 			revealId = m.sectionId;
+			if (stageAnchor && Date.now() <= stageAnchor.until) {
+				stageAnchor.id = m.sectionId;
+			}
 			render();
 		}
 	});

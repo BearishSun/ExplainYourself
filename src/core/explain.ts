@@ -57,7 +57,7 @@ export interface Explanation {
 
 const RULES = `## What to produce
 The reviewer has not seen this code before, neither the old nor the new version. Give them what they need to understand the change and judge it.
-1. summary: what the code does now, what changed compared to HEAD and why. More detailed than a usual summary, but still succinct: short sentences, no filler, and do not repeat the code. 2-6 sentences, or a short "- " list where the change has several distinct parts. Like the notes, it explains rather than judges.
+1. summary: what the code does now, what changed compared to HEAD and why. More detailed than a usual summary, but still succinct: short sentences, no filler, and do not repeat the code. 2-6 sentences, or a short "- " list where the change has several distinct parts. Like the notes, it explains rather than judges. When the code moved here from another file or another place, keep saying so, and name every change made to it on the way.
 2. notes: the complete list of notes for the section; it replaces the current notes. A note is a comment shown above a part of the code. Keep current notes that are still right, sharpen ones that are vague, and add notes where the code splits into meaningful parts (argument checks, setup, a loop, cleanup), so a reviewer can read the section part by part.
    - Focus on code that is convoluted or hard to understand: non-obvious conditions, invariants the code relies on, ordering that matters, bit manipulation, index arithmetic, and the reasons behind workarounds. Say why, not only what.
    - Add a note only where a reader would otherwise have to stop and work something out. Code that explains itself gets none.

@@ -305,6 +305,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Explai
 			reviewView.follow(next.id);
 		}
 	});
+	register('explainYourself.stageSectionLabel', (thread: vscode.CommentThread) => vscode.commands.executeCommand('explainYourself.stageSection', thread));
 	register('explainYourself.revealSection', (thread: vscode.CommentThread) => {
 		const id = diffs.sectionOfThread(thread);
 		if (id) {

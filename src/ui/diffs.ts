@@ -1,7 +1,9 @@
+import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { LineMap } from '../core/anchors';
 import { indexRanges } from '../core/coverage';
-import { DiffLine, FileDiff, LineRange, mapRange } from '../core/diff';
+import { DiffLine, FileDiff, Hunk, LineRange, mapRange } from '../core/diff';
 import { ReviewCategory, ReviewSection } from '../core/review';
 import { hunksInRanges, selectHunks, selectLines } from '../core/stager';
 import { AppState } from './state';
@@ -63,28 +65,81 @@ function mergeRanges(ranges: LineRange[]): LineRange[] {
 	return result;
 }
 
-/** Lines of code kept in view above a revealed section, so it does not open flush with the top. */
+/** Lines of code kept in view above a revealed section's comment, so it does not open flush with the top. */
 const REVEAL_CONTEXT_LINES = 5;
 
-/** Scrolls an editor so that a section starts REVEAL_CONTEXT_LINES below the top, or as far down as the file allows. */
+/** Times after a reveal at which it is repeated, while the diff editor settles. */
+const REVEAL_REPEATS_MS = [150, 400, 900];
+
+/** How long after a reveal the position is restored when the diff changes under it. */
+const REVEAL_SETTLE_MS = 2000;
+
+/**
+ * Lines VS Code leaves above a line it reveals at the top: room for sticky scroll, or the cursor surrounding
+ * lines, whichever is more (see _computeScrollTopToRevealRange in VS Code's view). An editor less than twice
+ * that tall gets less.
+ */
+function revealPadding(editor: vscode.TextEditor): number {
+	const c = vscode.workspace.getConfiguration('editor', editor.document);
+	const sticky = c.get<boolean>('stickyScroll.enabled', true) ? c.get<number>('stickyScroll.maxLineCount', 5) : 0;
+	return Math.max(c.get<number>('cursorSurroundingLines', 0), sticky);
+}
+
+/**
+ * Scrolls an editor so that a section's comment header opens at the same height every time, about
+ * REVEAL_CONTEXT_LINES below the top, so its Stage button stays under the pointer from one section to the next.
+ * The comment hangs below the line before the section. Revealing that line at the top leaves VS Code's padding
+ * above it, a fixed number of line heights whatever lies in between, such as deleted lines or other comments,
+ * so the header lands one line below that. With the default sticky scroll padding of five lines, six lines of
+ * code show above it. With less padding, a line further up is revealed instead, which is close but not exact.
+ *
+ * The reveal repeats for a moment while the layout settles: a diff editor that just opened scrolls to its
+ * cursor once its diff is computed, and after staging, the diff drops the staged lines. Repeating it changes
+ * nothing once settled. It stops when the user moves the cursor or leaves the editor.
+ */
 function revealSection(editor: vscode.TextEditor, r: LineRange): void {
-	const top = Math.max(0, r.start - 1 - REVEAL_CONTEXT_LINES);
-	const reveal = () => editor.revealRange(new vscode.Range(top, 0, top, 0), vscode.TextEditorRevealType.AtTop);
-	reveal();
-	// A diff editor that is still computing a large diff scrolls to its cursor again when the diff is ready.
-	// Reveal once more if that happens soon after opening, while the cursor is still where we put it.
-	const cursor = editor.selection.active;
-	const watch = vscode.window.onDidChangeTextEditorVisibleRanges((e) => {
-		if (e.textEditor === editor && e.visibleRanges[0]?.start.line !== top && editor.selection.active.isEqual(cursor)) {
-			stop();
-			reveal();
-		}
-	});
-	const timer = setTimeout(() => stop(), 2000);
-	const stop = () => {
-		clearTimeout(timer);
-		watch.dispose();
+	const anchor = Math.max(0, r.start - 2);
+	const apply = () => {
+		const line = Math.max(0, anchor - Math.max(0, REVEAL_CONTEXT_LINES - 1 - revealPadding(editor)));
+		editor.revealRange(new vscode.Range(line, 0, line, 0), vscode.TextEditorRevealType.AtTop);
 	};
+	apply();
+
+	// Where the jump puts the cursor; the editor may report it only after this starts.
+	const cursor = new vscode.Position(r.start - 1, 0);
+	const uri = editor.document.uri.toString();
+	let settleTimer: NodeJS.Timeout | undefined;
+	const settle = () => {
+		clearTimeout(settleTimer);
+		settleTimer = setTimeout(apply, 100);
+	};
+	// Scrolling may also be the user: restore after it only a few times.
+	let scrollRestores = 3;
+	const watches = [
+		vscode.window.onDidChangeTextEditorVisibleRanges((e) => e.textEditor === editor && scrollRestores-- > 0 && settle()),
+		vscode.workspace.onDidChangeTextDocument((e) => (e.document.uri.toString() === uri || e.document.uri.scheme === SCHEME) && settle()),
+		// The user moved on: leave the editor alone.
+		vscode.window.onDidChangeTextEditorSelection((e) => e.textEditor === editor && !e.selections[0].active.isEqual(cursor) && stop()),
+		vscode.window.onDidChangeActiveTextEditor((e) => e !== editor && stop())
+	];
+	const timers = [...REVEAL_REPEATS_MS.map((ms) => setTimeout(apply, ms)), setTimeout(() => stop(), REVEAL_SETTLE_MS)];
+	const stop = () => {
+		timers.forEach(clearTimeout);
+		clearTimeout(settleTimer);
+		watches.forEach((w) => w.dispose());
+	};
+}
+
+/**
+ * New-side line whose comment goes above the removal of old line `oldLine`: the last line before it. Comments
+ * and removed lines both show after the line they follow, removed lines first, so a comment after the line
+ * that precedes the removal would show below the removed code; one line earlier, it shows above. Undefined
+ * when no zero-context hunk removes the line, such as after it was staged.
+ */
+function removalPoint(hunks: readonly Hunk[], oldLine: number): number | undefined {
+	const h = hunks.find((x) => x.oldCount > 0 && oldLine >= x.oldStart && oldLine < x.oldStart + x.oldCount);
+	// A pure removal follows new line newStart; a replacement starts at it.
+	return h && Math.max(1, h.newCount === 0 ? h.newStart : h.newStart - 1);
 }
 
 function toRange(r: LineRange): vscode.Range {
@@ -100,6 +155,8 @@ export class DiffController implements vscode.Disposable {
 	/** Generation time of the review the threads show. A newly generated review replaces every thread. */
 	private threadsGeneratedAt: string | undefined;
 	private readonly threadSections = new WeakMap<vscode.CommentThread, string>();
+	/** Saved -> unsaved line maps of dirty documents, by URI, for the document version they were built for. */
+	private readonly liveMaps = new Map<string, { version: number; map: LineMap | null }>();
 	private readonly lensEmitter = new vscode.EventEmitter<void>();
 	/**
 	 * Section lines: a faint background, and a thin bar along their left edge that stays visible over the
@@ -195,7 +252,10 @@ export class DiffController implements vscode.Disposable {
 
 		if (reveal) {
 			const target = reveal.side === 'new' ? right : left;
-			const editor = vscode.window.visibleTextEditors.find((e) => e.document.uri.toString() === target.toString());
+			// The diff just opened is active; another editor of the same file may be visible next to it.
+			const shows = (e: vscode.TextEditor | undefined) => e?.document.uri.toString() === target.toString();
+			const active = vscode.window.activeTextEditor;
+			const editor = shows(active) ? active : vscode.window.visibleTextEditors.find(shows);
 			if (editor) {
 				revealSection(editor, reveal.range);
 			}
@@ -227,8 +287,12 @@ export class DiffController implements vscode.Disposable {
 			const range = view === 'unstaged' ? newRange : indexRanges(repo, { ...section, oldRange: undefined }, newRange)[0];
 			await this.openDiff(section.file, view, range ? { range, side: 'new' } : undefined);
 		} else if (section.oldRange) {
+			// Removed code only: reveal where it was removed on the new side, which inline diffs show alone, and
+			// where its comment is.
 			const range = view === 'unstaged' ? indexRanges(repo, section, undefined)[0] : section.oldRange;
-			await this.openDiff(section.file, view, range ? { range, side: 'old' } : undefined);
+			const hunks = (view === 'unstaged' ? repo.unstaged : repo.staged).get(section.file)?.hunks ?? [];
+			const at = range && removalPoint(hunks, range.start);
+			await this.openDiff(section.file, view, at !== undefined ? { range: { start: at, end: at }, side: 'new' } : range ? { range, side: 'old' } : undefined);
 		}
 	}
 
@@ -507,10 +571,33 @@ export class DiffController implements vscode.Disposable {
 	}
 
 	/**
+	 * Where a line of the saved file is in the open document: the diffs come from the saved file, but comments
+	 * follow unsaved edits.
+	 */
+	private liveLine(doc: vscode.TextDocument, line: number): number {
+		if (!doc.isDirty) {
+			return line;
+		}
+		const key = doc.uri.toString();
+		let cached = this.liveMaps.get(key);
+		if (cached?.version !== doc.version) {
+			let saved: string | null = null;
+			try {
+				saved = fs.readFileSync(doc.uri.fsPath, 'utf8');
+			} catch {
+				// Not on disk: nothing to map from.
+			}
+			cached = { version: doc.version, map: saved === null ? null : LineMap.build(saved, doc.getText()) };
+			this.liveMaps.set(key, cached);
+		}
+		return cached.map ? cached.map.line(line) : line;
+	}
+
+	/**
 	 * Places each section summary on exactly one side of each diff view, just above the section, and each
 	 * note just above the part of the section it explains.
 	 */
-	private threadAnchors(ctx: DocContext): ThreadAnchor[] {
+	private threadAnchors(ctx: DocContext, doc: vscode.TextDocument): ThreadAnchor[] {
 		const repo = this.state.repo;
 		// In a comparison the summary shows once, on the working tree side.
 		if (!repo || !config().get('showSummaries', true) || ctx.view === 'compare' || this.isPlain(ctx)) {
@@ -522,15 +609,17 @@ export class DiffController implements vscode.Disposable {
 			const newRange = this.state.newRange(section);
 			const unstaged = repo.unstaged.get(section.file)?.hunks ?? [];
 			const newInIndex = newRange ? mapRange(unstaged, newRange, 'new') : [];
+			// Always on the new side, which inline diffs show alone. A section of removed code only goes where
+			// its lines were removed, above them; for a deleted file, that is the top of the empty new side.
+			const deletedFile = ctx.ref === 'EMPTY' && ctx.side === 'new';
 			let start: number | undefined;
-			if (ctx.ref === 'WORKTREE') {
-				start = newRange?.start;
-			} else if (ctx.ref === 'INDEX' && ctx.view === 'unstaged') {
-				start = newRange ? undefined : indexRanges(repo, section, undefined)[0]?.start;
-			} else if (ctx.ref === 'INDEX' && ctx.view === 'staged') {
-				start = newInIndex[0]?.start;
-			} else if (ctx.ref === 'HEAD') {
-				start = newInIndex.length === 0 ? section.oldRange?.start : undefined;
+			if (ctx.view === 'unstaged' && (ctx.ref === 'WORKTREE' || deletedFile)) {
+				const removed = newRange ? undefined : indexRanges(repo, section, undefined)[0];
+				const point = removed && removalPoint(unstaged, removed.start);
+				start = newRange?.start ?? (point !== undefined && ctx.ref === 'WORKTREE' ? this.liveLine(doc, point) : point);
+			} else if (ctx.view === 'staged' && (ctx.ref === 'INDEX' || deletedFile)) {
+				const staged = repo.staged.get(section.file)?.hunks ?? [];
+				start = newInIndex[0]?.start ?? (!newRange && section.oldRange ? removalPoint(staged, section.oldRange.start) : undefined);
 			}
 			if (start !== undefined) {
 				result.push({ key: section.id, line: Math.max(0, start - 2), category, section });
@@ -569,7 +658,7 @@ export class DiffController implements vscode.Disposable {
 
 			const shown = this.threads.get(key) ?? new Map<string, { thread: vscode.CommentThread; content: string }>();
 			this.threads.set(key, shown);
-			const anchors = this.threadAnchors(ctx);
+			const anchors = this.threadAnchors(ctx, editor.document);
 			for (const a of anchors) {
 				const range = new vscode.Range(a.line, 0, a.line, 0);
 				const view = this.threadView(a);

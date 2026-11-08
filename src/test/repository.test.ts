@@ -6,7 +6,7 @@ import * as path from 'path';
 import { test } from 'node:test';
 import { runCost } from '../core/agent';
 import { LineMap, matchLines } from '../core/anchors';
-import { changedLines, deriveOldRange, findCoverage, snapSections } from '../core/coverage';
+import { changedLines, deriveOldRange, findCoverage, indexRanges, sectionStatus, snapSections } from '../core/coverage';
 import { DiffLine, mapLine, parseDiff } from '../core/diff';
 import { buildChangeSet } from '../core/changes';
 import { reviewDelta } from '../core/generate';
@@ -72,6 +72,47 @@ test('mapLine shifts lines across insertions and deletions', () => {
 	assert.strictEqual(mapLine(d.hunks, 6, 'old'), 7);
 	assert.strictEqual(mapLine(d.hunks, 3, 'new'), 0);
 	assert.strictEqual(mapLine(d.hunks, 7, 'new'), 6);
+});
+
+test('staging every line of a deleted file stages the deletion; some lines keep the file', async () => {
+	const dir = makeRepo({ 'a.txt': lines('1', '2', '3'), 'b.txt': lines('1', '2', '3') });
+	fs.rmSync(path.join(dir, 'a.txt'));
+	fs.rmSync(path.join(dir, 'b.txt'));
+	const repo = await Repository.open(dir);
+	await repo.refresh();
+
+	assert.ok(await repo.stageLines('a.txt', (d) => selectHunks(d.hunks)));
+	assert.ok(await repo.stageLines('b.txt', (d) => selectLines(d.hunks, [{ start: 1, end: 1 }], 'old')));
+	const status = sh(dir, 'status', '--porcelain').toString();
+	assert.match(status, /^D {2}a\.txt$/m, 'a.txt is deleted in the index');
+	assert.match(status, /^MD b\.txt$/m, 'b.txt keeps its other lines in the index');
+	assert.strictEqual(repo.unstaged.has('a.txt'), false);
+
+	await repo.undo();
+	await repo.undo();
+	assert.match(sh(dir, 'status', '--porcelain').toString(), /^ D a\.txt$/m);
+});
+
+test('a staged section is not pending because of a line the next section inserts right after it', async () => {
+	const dir = makeRepo({ 'a.cpp': lines('ctor', 'old', '', 'next') });
+	write(dir, 'a.cpp', lines('ctor', 'new', '', 'next'));
+	sh(dir, 'add', '-A');
+	write(dir, 'a.cpp', lines('ctor', 'new', '', 'inserted', 'next'));
+	const repo = await Workspace.open(dir);
+	await repo.refresh();
+	const changed = new Set(['a.cpp']);
+	const section = { id: 's1', file: 'a.cpp', title: 't', summary: 's', newRange: { start: 1, end: 3 }, oldRange: { start: 1, end: 3 } };
+	const following = { id: 's2', file: 'a.cpp', title: 't', summary: 's', newRange: { start: 4, end: 4 } };
+	assert.deepStrictEqual(
+		repo.unstaged.get('a.cpp')?.hunks.map((h) => [h.oldStart, h.oldCount, h.newStart, h.newCount]),
+		[[3, 0, 4, 1]],
+		'only the insertion is left, right after the section'
+	);
+
+	// Staging would select nothing for the section, so it must not offer to stage.
+	assert.strictEqual(selectSections(repo.unstaged.get('a.cpp')!.hunks, [section.newRange], indexRanges(repo, section, undefined)).size, 0);
+	assert.strictEqual(sectionStatus(repo, section, section.newRange, changed), 'staged');
+	assert.strictEqual(sectionStatus(repo, following, following.newRange, changed), 'pending');
 });
 
 test('stage one hunk out of two, then undo and redo', async () => {
@@ -359,6 +400,11 @@ test('changedLines counts the changes inside a section', () => {
 	// Untracked files count every line of the range as added; unchanged files count nothing.
 	assert.deepStrictEqual(changedLines({ oldPath: null, newPath: 'n', path: 'n', binary: false, hunks: [] }, { start: 5, end: 9 }, undefined), { added: 5, removed: 0, changed: 5 });
 	assert.deepStrictEqual(changedLines(undefined, { start: 1, end: 3 }, undefined), { added: 0, removed: 0, changed: 0 });
+
+	// A block of removed lines spanning two sections: each counts its part, whichever section the block sits next to.
+	const [block] = parseDiff('diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -5,1 +5,2 @@\n-a\n+A\n+B\n@@ -7,6 +7,0 @@\n-1\n-2\n-3\n-4\n-5\n-6\n');
+	assert.deepStrictEqual(changedLines(block, { start: 5, end: 6 }, { start: 5, end: 8 }), { added: 2, removed: 3, changed: 4 });
+	assert.deepStrictEqual(changedLines(block, { start: 7, end: 9 }, { start: 9, end: 12 }), { added: 0, removed: 4, changed: 4 });
 });
 
 test('reviewDelta finds modified, added and removed files', async () => {
@@ -521,6 +567,32 @@ test('matchLines finds a shortest edit script on random edits', () => {
 		assert.strictEqual(pairs.length, dp[0][0], `round ${round}`);
 	}
 	assert.strictEqual(matchLines(['a', 'b', 'c'], ['x', 'y', 'z'], 4), null, 'gives up past the edit limit');
+});
+
+test('a section without lines is left out with a warning, not fatal to the review', async () => {
+	const raw = {
+		overview: 'o',
+		categories: [
+			{
+				title: 'Workspace files',
+				oldBehavior: 'o',
+				newBehavior: 'n',
+				sections: [
+					{ file: 'a.ts', title: 'A', summary: 'S', newStart: 1, newEnd: 2 },
+					// An empty file has no lines to give.
+					{ file: 'nul', title: 'nul', summary: 'Empty file.' }
+				]
+			},
+			{ title: 'Only empty files', oldBehavior: 'o', newBehavior: 'n', sections: [{ file: 'empty.txt', title: 'E', summary: 'S' }] }
+		]
+	};
+	const { review, errors, warnings } = await normalizeReview(raw, { head: 'h', source: { kind: 'fresh' }, lineCount: async () => 10 });
+	assert.deepStrictEqual(errors, []);
+	assert.deepStrictEqual(review.categories.map((c) => [c.title, c.sections.map((s) => s.file)]), [['Workspace files', ['a.ts']]]);
+	assert.ok(warnings.some((w) => w.includes('(nul): no lines given')) && warnings.some((w) => w.includes('"Only empty files" has no usable sections')));
+
+	const none = await normalizeReview({ categories: [raw.categories[1]] }, { head: 'h', source: { kind: 'fresh' }, lineCount: async () => 10 });
+	assert.deepStrictEqual(none.errors, ['The review has no usable sections.']);
 });
 
 test('notes are validated against their section', async () => {

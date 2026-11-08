@@ -1,7 +1,7 @@
 import { DiffLine, FileDiff, Hunk, LineRange, mapLine, mapRange } from './diff';
 import { Workspace } from './workspace';
 import { Review, ReviewSection } from './review';
-import { hunksInRanges } from './stager';
+import { hunksInRanges, selectSections } from './stager';
 
 /** pending: has unstaged changes. staged: all its changes are staged. context: no changes at all. */
 export type SectionStatus = 'pending' | 'staged' | 'context';
@@ -26,18 +26,10 @@ export function sectionStatus(repo: Workspace, section: ReviewSection, newRange:
 		return 'pending';
 	}
 
+	// Pending means staging the section would stage something, so ask the selection staging uses.
 	const unstaged = repo.unstaged.get(section.file);
-	if (unstaged) {
-		if (newRange && hunksInRanges(unstaged.hunks, [newRange], 'new').length > 0) {
-			return 'pending';
-		}
-		if (section.oldRange) {
-			const staged = repo.staged.get(section.file)?.hunks ?? [];
-			const inIndex = mapRange(staged, section.oldRange, 'old');
-			if (inIndex.length > 0 && hunksInRanges(unstaged.hunks, inIndex, 'old').length > 0) {
-				return 'pending';
-			}
-		}
+	if (unstaged && selectSections(unstaged.hunks, newRange ? [newRange] : [], indexRanges(repo, section, undefined)).size > 0) {
+		return 'pending';
 	}
 
 	return changedFiles.has(section.file) ? 'staged' : 'context';
@@ -71,10 +63,11 @@ export function deriveOldRange(hunks: readonly Hunk[], newRange: LineRange): Lin
 }
 
 /**
- * Changed lines inside a section, from a HEAD -> working tree diff with zero context. A section owns each
- * added line in its new range together with the removed lines it replaces, as staging pairs them, plus
- * removals inside its old range or at its new range. `changed` counts an edited line once: a replaced
- * line is one change, not one removal and one addition.
+ * Changed lines inside a section, from a HEAD -> working tree diff with zero context. A section owns the added
+ * lines in its new range and the removed lines in its old range: one block of removed lines can span several
+ * sections, and each counts only its part. Without an old range, it owns the lines its added lines replace and
+ * removals at its new range. `changed` counts an edited line once: a replaced line is one change, not one
+ * removal and one addition.
  */
 export function changedLines(diff: FileDiff | undefined, newRange: LineRange | undefined, oldRange: LineRange | undefined): { added: number; removed: number; changed: number } {
 	if (!diff) {
@@ -91,14 +84,12 @@ export function changedLines(diff: FileDiff | undefined, newRange: LineRange | u
 	let changed = 0;
 	for (const h of diff.hunks) {
 		for (const unit of changeUnits(h)) {
-			const owned = unit.added
-				? inRange(unit.added.newLine, newRange)
-				: !!newRange && hunksInRanges([h], [newRange], 'new').length > 0;
-			if (owned || unit.removed.some((l) => inRange(l.oldLine, oldRange))) {
-				added += unit.added ? 1 : 0;
-				removed += unit.removed.length;
-				changed += Math.max(unit.added ? 1 : 0, unit.removed.length);
-			}
+			const add = unit.added && inRange(unit.added.newLine, newRange) ? 1 : 0;
+			const owned = unit.added ? add > 0 : !!newRange && hunksInRanges([h], [newRange], 'new').length > 0;
+			const gone = oldRange ? unit.removed.filter((l) => inRange(l.oldLine, oldRange)).length : owned ? unit.removed.length : 0;
+			added += add;
+			removed += gone;
+			changed += Math.max(add, gone);
 		}
 	}
 	return { added, removed, changed };

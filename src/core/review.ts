@@ -270,18 +270,21 @@ function record(v: unknown): Record<string, unknown> {
 	return (v && typeof v === 'object' ? v : {}) as Record<string, unknown>;
 }
 
-/** Validates one section of agent output. Returns null, after reporting why, when it is unusable. */
+/**
+ * Validates one section of agent output. Returns null, after a warning that says why, when it is unusable:
+ * one bad section must not cost the whole review. The lines it was meant to cover show as not covered.
+ */
 async function parseSection(s: Record<string, unknown>, label: string, ctx: NormalizeContext, errors: string[], warnings: string[]): Promise<Omit<ReviewSection, 'id'> | null> {
 	const file = str(s.file).replace(/\\/g, '/').replace(/^\.\//, '');
 	if (!file) {
-		errors.push(`${label}: missing file.`);
+		warnings.push(`${label}: no file given; the section was left out.`);
 		return null;
 	}
 
 	let newRange = range(s.newStart, s.newEnd, s.newRange);
 	const oldRange = range(s.oldStart, s.oldEnd, s.oldRange);
 	if (!newRange && !oldRange) {
-		errors.push(`${label} (${file}): needs newStart/newEnd or oldStart/oldEnd.`);
+		warnings.push(`${label} (${file}): no lines given; the section was left out.`);
 		return null;
 	}
 
@@ -342,7 +345,14 @@ export async function normalizeReview(raw: unknown, ctx: NormalizeContext): Prom
 				category.sections.push({ id: `${category.id}s${si + 1}`, ...section });
 			}
 		}
-		categories.push(category);
+		if (category.sections.length > 0) {
+			categories.push(category);
+		} else {
+			warnings.push(`Category "${category.title}" has no usable sections and was left out.`);
+		}
+	}
+	if (rawCategories.length > 0 && categories.length === 0) {
+		errors.push('The review has no usable sections.');
 	}
 
 	const source = { ...ctx.source };

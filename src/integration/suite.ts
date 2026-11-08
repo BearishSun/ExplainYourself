@@ -79,7 +79,7 @@ export async function run(): Promise<void> {
 
 		const codeLenses = (await vscode.commands.executeCommand<vscode.CodeLens[]>('vscode.executeCodeLensProvider', editor.document.uri)) ?? [];
 		const stageLenses = codeLenses.filter((l) => l.command?.title.includes('Stage hunk'));
-		check(stageLenses.length === 3, `three Stage hunk lenses (got ${stageLenses.length})`);
+		check(stageLenses.length === 4, `four Stage hunk lenses (got ${stageLenses.length})`);
 
 		// Stage the hunk under the cursor on line 20.
 		editor.selection = new vscode.Selection(19, 0, 19, 0);
@@ -176,6 +176,13 @@ export async function run(): Promise<void> {
 					oldBehavior: 'Old block.',
 					newBehavior: 'New block.',
 					sections: [{ id: 'c3s1', file: 'a.txt', title: 'Block 18-22', summary: 'Rewritten block.', newRange: { start: 18, end: 22 } }]
+				},
+				{
+					id: 'c4',
+					title: 'Removal',
+					oldBehavior: 'Had line 29.',
+					newBehavior: 'Line 29 is gone.',
+					sections: [{ id: 'c4s1', file: 'a.txt', title: 'Line 29 removed', summary: 'Removes line 29.', oldRange: { start: 29, end: 29 } }]
 				}
 			]
 		};
@@ -250,6 +257,22 @@ export async function run(): Promise<void> {
 		await waitFor(() => api.diffs.highlightsOf(diffUri).length > 0, 'highlights', 3000).catch(() => undefined);
 		const highlighted = JSON.stringify(api.diffs.highlightsOf(diffUri));
 		check(highlighted === JSON.stringify([{ start: 4, end: 6 }, { start: 18, end: 22 }]), `section lines highlighted (${highlighted})`);
+		// A section of removed code only: its comment is on the working tree side, which inline diffs show
+		// alone, above the removal: below line 28, so line 29 and then the removed line follow it.
+		const removedThread = () => api.diffs.threadsOf(diffUri).find((t) => !t.note && t.line === 27);
+		await waitFor(removedThread, 'removed section comment', 3000).catch(() => undefined);
+		check(!!removedThread(), `removed-only section has its comment where the line was removed (${JSON.stringify(api.diffs.threadsOf(diffUri).map(({ line, note }) => ({ line, note })))})`);
+		// Opening a section puts its comment header at the same height every time: six lines below the top with
+		// the default sticky scroll padding, here with no other comments above it. c3s1's comment hangs below
+		// line 17, so line 12 is the first in view; c4s1, removed after line 29, has its comment below line 28.
+		const firstVisible = async (id: string) => {
+			await vscode.commands.executeCommand('explainYourself.openSection', id);
+			await new Promise((r) => setTimeout(r, 1000));
+			return vscode.window.activeTextEditor!.visibleRanges[0].start.line + 1;
+		};
+		const tops = [await firstVisible('c3s1'), await firstVisible('c4s1')];
+		// Most of the time, not always to the line: close enough keeps the Stage button under the pointer.
+		check(Math.abs(tops[0] - 12) <= 1 && Math.abs(tops[1] - 23) <= 1, `section comments open at about the same height (first visible lines ${tops}; expected 12,23)`);
 
 		await vscode.commands.executeCommand('explainYourself.stageSection', 'c1s2');
 		await waitFor(() => state.sectionStatus(state.findSection('c1s2')!.section) === 'staged', 'section staged', 3000);

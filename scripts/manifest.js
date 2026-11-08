@@ -40,8 +40,10 @@ pkg.contributes = {
 		cmd('explainYourself.editReviewRules', 'Edit Review Rules'),
 		cmd('explainYourself.stageUncovered', 'Stage Changes Not Covered by the Review'),
 		cmd('explainYourself.stageSection', 'Stage Section', 'check'),
+		// The same command without an icon: comment title bars then show its name, a larger target than an icon.
+		cmd('explainYourself.stageSectionLabel', 'Stage'),
 		cmd('explainYourself.revealSection', 'Show in Review Panel', 'list-tree'),
-		cmd('explainYourself.explainSection', 'Explain in More Detail', 'question'),
+		cmd('explainYourself.explainSection', 'Elaborate'),
 		cmd('explainYourself.toggleInline', 'Toggle Inline / Side-by-Side Diff', 'split-horizontal'),
 		cmd('explainYourself.compareSection', 'Compare Old ↔ New', 'versions'),
 		cmd('explainYourself.compareAtCursor', 'Compare Old ↔ New Version of the Section at the Cursor', 'versions'),
@@ -60,7 +62,7 @@ pkg.contributes = {
 		cmd('explainYourself.setModel', 'Set Review Model')
 	],
 	menus: {
-		commandPalette: ['generateFromSession', 'generateFresh', 'useInSession', 'compareSection', 'openSection','openDiff', 'openDiffAt', 'stageHunk', 'unstageHunk', 'stageCategory', 'setToggle', 'setModel', 'stageSection', 'revealSection', 'explainSection', 'stageFile', 'unstageFile', 'setSubmodules'].map(
+		commandPalette: ['generateFromSession', 'generateFresh', 'useInSession', 'compareSection', 'openSection','openDiff', 'openDiffAt', 'stageHunk', 'unstageHunk', 'stageCategory', 'setToggle', 'setModel', 'stageSection', 'stageSectionLabel', 'revealSection', 'explainSection', 'stageFile', 'unstageFile', 'setSubmodules'].map(
 			(c) => ({ command: `explainYourself.${c}`, when: 'false' })
 		),
 		'view/title': [
@@ -93,12 +95,10 @@ pkg.contributes = {
 			{ command: 'explainYourself.stageSelection', when: 'explainYourself.editorView', group: '1_explainYourself@1' },
 			{ command: 'explainYourself.undo', when: 'explainYourself.editorView', group: '1_explainYourself@2' }
 		],
+		// Text buttons only, and only these two: Stage stays rightmost, at the same place in every comment.
 		'comments/commentThread/title': [
-			{ command: 'explainYourself.stageSection', when: 'commentController == explainYourself && commentThread != explainYourselfNote', group: 'inline@1' },
-			{ command: 'explainYourself.compareSection', when: 'commentController == explainYourself && commentThread != explainYourselfNote', group: 'inline@2' },
-			{ command: 'explainYourself.goToRelated', when: 'commentController == explainYourself && commentThread == explainYourselfGrouped', group: 'inline@3' },
-			{ command: 'explainYourself.revealSection', when: 'commentController == explainYourself && commentThread != explainYourselfNote', group: 'inline@4' },
-			{ command: 'explainYourself.explainSection', when: 'commentController == explainYourself && commentThread != explainYourselfNote', group: 'inline@5' }
+			{ command: 'explainYourself.explainSection', when: 'commentController == explainYourself && commentThread != explainYourselfNote', group: 'inline@1' },
+			{ command: 'explainYourself.stageSectionLabel', when: 'commentController == explainYourself && commentThread != explainYourselfNote', group: 'inline@2' }
 		]
 	},
 	keybindings: [

@@ -2,7 +2,7 @@
   "name": "explain-yourself",
   "displayName": "Explain Yourself: AI Code Review Assistant",
   "description": "AI-assisted code review helper tool: Claude explains your uncommitted changes category by category and flags code smells, and you stage hunks and lines as you accept them.",
-  "version": "0.1.20",
+  "version": "0.1.28",
   "publisher": "MarkoPintera",
   "license": "MIT",
   "repository": {
@@ -215,6 +215,11 @@
         "icon": "$(check)"
       },
       {
+        "command": "explainYourself.stageSectionLabel",
+        "title": "Stage",
+        "category": "ExplainYourself"
+      },
+      {
         "command": "explainYourself.revealSection",
         "title": "Show in Review Panel",
         "category": "ExplainYourself",
@@ -222,9 +227,8 @@
       },
       {
         "command": "explainYourself.explainSection",
-        "title": "Explain in More Detail",
-        "category": "ExplainYourself",
-        "icon": "$(question)"
+        "title": "Elaborate",
+        "category": "ExplainYourself"
       },
       {
         "command": "explainYourself.toggleInline",
@@ -369,6 +373,10 @@
           "when": "false"
         },
         {
+          "command": "explainYourself.stageSectionLabel",
+          "when": "false"
+        },
+        {
           "command": "explainYourself.revealSection",
           "when": "false"
         },
@@ -509,29 +517,14 @@
       ],
       "comments/commentThread/title": [
         {
-          "command": "explainYourself.stageSection",
+          "command": "explainYourself.explainSection",
           "when": "commentController == explainYourself && commentThread != explainYourselfNote",
           "group": "inline@1"
         },
         {
-          "command": "explainYourself.compareSection",
+          "command": "explainYourself.stageSectionLabel",
           "when": "commentController == explainYourself && commentThread != explainYourselfNote",
           "group": "inline@2"
-        },
-        {
-          "command": "explainYourself.goToRelated",
-          "when": "commentController == explainYourself && commentThread == explainYourselfGrouped",
-          "group": "inline@3"
-        },
-        {
-          "command": "explainYourself.revealSection",
-          "when": "commentController == explainYourself && commentThread != explainYourselfNote",
-          "group": "inline@4"
-        },
-        {
-          "command": "explainYourself.explainSection",
-          "when": "commentController == explainYourself && commentThread != explainYourselfNote",
-          "group": "inline@5"
         }
       ]
     },
