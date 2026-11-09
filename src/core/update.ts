@@ -5,6 +5,7 @@ import { LineRange } from './diff';
 import { UpdatedFile } from './prompt';
 import { DELETED, loadSnapshot, Review, ReviewSection } from './review';
 import { hunksInRanges } from './stager';
+import { vcsTerms } from './vcs';
 import { Workspace } from './workspace';
 
 /** One edit since the review: reviewed-version lines and the current lines that replace them. */
@@ -84,7 +85,9 @@ export async function planUpdate(repo: Workspace, previous: Review, files: Updat
 				f.reason === 'added'
 					? 'it is new in the change set'
 					: f.headMoved
-						? 'its HEAD version changed through a commit'
+						? repo.p4
+							? 'its base revision changed through a sync and resolve'
+							: 'its HEAD version changed through a commit'
 						: current === null
 							? 'it was deleted'
 							: snapshot === null
@@ -148,6 +151,7 @@ function rangeText(r: LineRange): string {
 
 /** Describes the update for the agent: per file, the edits since the review, the sections they touch and the current diff around them. */
 export function renderUpdate(plan: UpdatePlan, changes: ChangeSet): string {
+	const terms = vcsTerms(changes.p4);
 	const out: string[] = [];
 	const located = plan.base.categories.flatMap((c) => c.sections.map((s) => ({ c, s })));
 	const describe = (s: ReviewSection, c: { id: string; title: string }) =>
@@ -163,7 +167,7 @@ export function renderUpdate(plan: UpdatePlan, changes: ChangeSet): string {
 
 		const sections = located.filter(({ s }) => s.file === d.file);
 		if (d.whole) {
-			out.push(`Review this file again in full, because ${d.whole}. Its diff against HEAD is under "=== FILE: ${d.file}" in the annotated diff.`);
+			out.push(`Review this file again in full, because ${d.whole}. Its diff against ${terms.old} is under "=== FILE: ${d.file}" in the annotated diff.`);
 			if (sections.length > 0) {
 				out.push('Its sections so far (their line numbers may be outdated). Give the id of each one you keep, with its current lines; sections you leave out are removed:');
 				sections.forEach(({ s, c }) => out.push(describe(s, c)));
@@ -200,7 +204,7 @@ export function renderUpdate(plan: UpdatePlan, changes: ChangeSet): string {
 		const around = [...affected.map(({ s }) => s.newRange!).filter(Boolean), ...uncovered.map((u) => u.range)];
 		const hunks = diff && around.length > 0 ? renderHunks(diff, around) : '';
 		if (hunks) {
-			out.push('', 'Current diff against HEAD around them (old line, new line, marker, text):', hunks);
+			out.push('', `Current diff against ${terms.old} around them (old line, new line, marker, text):`, hunks);
 		}
 		out.push('');
 	}

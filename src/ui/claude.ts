@@ -3,6 +3,7 @@ import { existsSync } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { claudeConfigDir, claudeProfileName } from '../core/sessions';
 import { config, log } from './util';
 
 export interface AuthStatus {
@@ -11,12 +12,17 @@ export interface AuthStatus {
 	email?: string;
 	method?: string;
 	orgName?: string;
+	/** Subscription, such as "max" or "team". */
+	plan?: string;
+	/** Config dir the status was read from, and its profile name ("default", "work"). */
+	configDir?: string;
+	profile?: string;
 }
 
-function run(file: string, args: string[], timeoutMs = 15000): Promise<string> {
+function run(file: string, args: string[], timeoutMs = 15000, env?: Record<string, string>): Promise<string> {
 	return new Promise((resolve, reject) => {
 		const shell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(file);
-		execFile(file, args, { timeout: timeoutMs, windowsHide: true, shell }, (err, stdout) => (err ? reject(err) : resolve(stdout)));
+		execFile(file, args, { timeout: timeoutMs, windowsHide: true, shell, env: env && { ...process.env, ...env } }, (err, stdout) => (err ? reject(err) : resolve(stdout)));
 	});
 }
 
@@ -45,27 +51,32 @@ export async function resolveClaudePath(): Promise<string | undefined> {
 	return known.find((p) => existsSync(p));
 }
 
-export async function authStatus(claudePath: string | undefined): Promise<AuthStatus> {
+/** Sign-in state of the Claude profile in `configDir`, or of the default profile. */
+export async function authStatus(claudePath: string | undefined, configDir?: string): Promise<AuthStatus> {
 	if (!claudePath) {
 		return { installed: false, loggedIn: false };
 	}
 	try {
-		const out = JSON.parse(await run(claudePath, ['auth', 'status', '--json']));
-		return { installed: true, loggedIn: !!out.loggedIn, email: out.email, method: out.authMethod, orgName: out.orgName };
+		const out = JSON.parse(await run(claudePath, ['auth', 'status', '--json'], 15000, configDir ? { CLAUDE_CONFIG_DIR: configDir } : undefined));
+		return withProfile({ installed: true, loggedIn: !!out.loggedIn, email: out.email ?? undefined, method: out.authMethod, orgName: out.orgName ?? undefined, plan: out.subscriptionType ?? undefined }, out.configDirectory ?? configDir);
 	} catch (e) {
 		// `auth status` exits non-zero when signed out but still prints JSON on stdout.
 		const stdout = (e as { stdout?: string }).stdout;
 		if (stdout) {
 			try {
 				const out = JSON.parse(stdout);
-				return { installed: true, loggedIn: !!out.loggedIn, email: out.email, method: out.authMethod };
+				return withProfile({ installed: true, loggedIn: !!out.loggedIn, email: out.email ?? undefined, method: out.authMethod }, out.configDirectory ?? configDir);
 			} catch {
 				// Fall through.
 			}
 		}
 		log(`claude auth status failed: ${e}`);
-		return { installed: existsSync(claudePath) || !path.isAbsolute(claudePath), loggedIn: false };
+		return withProfile({ installed: existsSync(claudePath) || !path.isAbsolute(claudePath), loggedIn: false }, configDir);
 	}
+}
+
+function withProfile(status: AuthStatus, configDir = claudeConfigDir()): AuthStatus {
+	return { ...status, configDir, profile: claudeProfileName(configDir) };
 }
 
 /** Status bar entry that shows which Claude account the extension uses and offers sign-in. */
@@ -76,8 +87,10 @@ export class ClaudeAccount implements vscode.Disposable {
 	claudePath: string | undefined;
 	private readonly emitter = new vscode.EventEmitter<void>();
 	readonly onDidChange = this.emitter.event;
+	private refreshes = 0;
 
-	constructor() {
+	/** `configDir`: Claude profile of the open repository; sign-in and the status apply to it. Unset: the default profile. */
+	constructor(private configDir: string | undefined) {
 		this.item.command = 'explainYourself.account';
 		this.item.show();
 		this.disposables.push(this.emitter);
@@ -88,24 +101,41 @@ export class ClaudeAccount implements vscode.Disposable {
 		this.disposables.forEach((d) => d.dispose());
 	}
 
+	/** Switches to the Claude profile of the open repository. */
+	setConfigDir(configDir: string | undefined): void {
+		if (configDir !== this.configDir) {
+			this.configDir = configDir;
+			this.refresh();
+		}
+	}
+
 	async refresh(): Promise<void> {
-		this.claudePath = await resolveClaudePath();
-		this.status = await authStatus(this.claudePath);
-		if (!this.status.installed) {
+		// Only the latest refresh applies, so a slow status of the previous profile cannot replace the current one.
+		const refresh = ++this.refreshes;
+		const claudePath = await resolveClaudePath();
+		const status = await authStatus(claudePath, this.configDir);
+		if (refresh !== this.refreshes) {
+			return;
+		}
+		this.claudePath = claudePath;
+		this.status = status;
+		const profile = `\nProfile: ${status.profile} (${status.configDir})`;
+		const suffix = status.profile === 'default' ? '' : ` (${status.profile})`;
+		if (!status.installed) {
 			this.item.text = '$(warning) Claude: not installed';
 			this.item.tooltip = 'Claude Code CLI was not found. Click to install or set explainYourself.claudePath.';
-		} else if (!this.status.loggedIn) {
-			this.item.text = '$(account) Claude: sign in';
-			this.item.tooltip = 'Click to link your Claude subscription.';
+		} else if (!status.loggedIn) {
+			this.item.text = `$(account) Claude${suffix}: sign in`;
+			this.item.tooltip = `Click to link your Claude subscription.${profile}`;
 		} else {
-			this.item.text = `$(sparkle) Claude`;
-			this.item.tooltip = `Claude: ${this.status.email ?? 'signed in'} (${this.status.method ?? 'unknown method'})\nCLI: ${this.claudePath}`;
+			this.item.text = `$(sparkle) Claude${suffix}`;
+			this.item.tooltip = `Claude: ${status.email ?? 'signed in'} (${status.method ?? 'unknown method'})\nCLI: ${claudePath}${profile}`;
 		}
 		this.emitter.fire();
 	}
 
 	private runInTerminal(name: string, command: string): void {
-		const terminal = vscode.window.createTerminal({ name });
+		const terminal = vscode.window.createTerminal({ name, env: this.configDir ? { CLAUDE_CONFIG_DIR: this.configDir } : undefined });
 		terminal.show();
 		terminal.sendText(command);
 		const sub = vscode.window.onDidCloseTerminal((t) => {
@@ -162,7 +192,7 @@ export class ClaudeAccount implements vscode.Disposable {
 			items.push({ label: '$(sign-out) Sign out', action: () => this.signOut() });
 		}
 		items.push({ label: '$(refresh) Refresh status', action: () => this.refresh() });
-		const pick = await vscode.window.showQuickPick(items, { title: 'Claude account used by ExplainYourself' });
+		const pick = await vscode.window.showQuickPick(items, { title: `Claude account used by ExplainYourself: ${this.status.profile} profile (${this.status.configDir})` });
 		pick?.action();
 	}
 }

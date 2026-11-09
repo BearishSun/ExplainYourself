@@ -2,8 +2,9 @@ import { AgentProgress, AgentRun, runAgent } from './agent';
 import { lines } from './anchors';
 import { decode } from './changes';
 import { FileDiff, LineRange } from './diff';
-import { INTRO } from './prompt';
+import { intro } from './prompt';
 import { ReviewSection, SectionNote } from './review';
+import { AgentSetup, GIT_TERMS, VcsTerms } from './vcs';
 
 /** Output of a request to explain a section in more detail: the new summary and the full list of notes. */
 export const EXPLAIN_SCHEMA = {
@@ -43,6 +44,8 @@ export interface ExplainOptions {
 	repoRoot: string;
 	/** The review session to continue, when it still exists; otherwise a new agent starts. */
 	session?: { id: string; cwd: string };
+	agent?: AgentSetup;
+	terms?: VcsTerms;
 	onProgress?: (p: AgentProgress) => void;
 	onStart?: (run: AgentRun) => void;
 }
@@ -55,9 +58,9 @@ export interface Explanation {
 	costUsd?: number;
 }
 
-const RULES = `## What to produce
+const rules = (t: VcsTerms) => `## What to produce
 The reviewer has not seen this code before, neither the old nor the new version. Give them what they need to understand the change and judge it.
-1. summary: what the code does now, what changed compared to HEAD and why. More detailed than a usual summary, but still succinct: short sentences, no filler, and do not repeat the code. 2-6 sentences, or a short "- " list where the change has several distinct parts. Like the notes, it explains rather than judges. When the code moved here from another file or another place, keep saying so, and name every change made to it on the way.
+1. summary: what the code does now, what changed compared to ${t.old} and why. More detailed than a usual summary, but still succinct: short sentences, no filler, and do not repeat the code. 2-6 sentences, or a short "- " list where the change has several distinct parts. Like the notes, it explains rather than judges. When the code moved here from another file or another place, keep saying so, and name every change made to it on the way.
 2. notes: the complete list of notes for the section; it replaces the current notes. A note is a comment shown above a part of the code. Keep current notes that are still right, sharpen ones that are vague, and add notes where the code splits into meaningful parts (argument checks, setup, a loop, cleanup), so a reviewer can read the section part by part.
    - Focus on code that is convoluted or hard to understand: non-obvious conditions, invariants the code relies on, ordering that matters, bit manipulation, index arithmetic, and the reasons behind workarounds. Say why, not only what.
    - Add a note only where a reader would otherwise have to stop and work something out. Code that explains itself gets none.
@@ -69,7 +72,7 @@ The reviewer has not seen this code before, neither the old nor the new version.
 All text is rendered as Markdown. Wrap code identifiers, types and literal values in backticks.
 
 ## Rules
-- Read the surrounding code, callers and the HEAD version (git show HEAD:<path>) where the listing is not enough.
+- Read the surrounding code, callers and the ${t.old} version (${t.showOld}) where the listing is not enough.
 - Do not modify any source files.
 
 ## Output
@@ -108,18 +111,19 @@ function listing(request: ExplainRequest): string {
 }
 
 /** Prompt asking for a more detailed explanation of one section. `resumed` when the agent wrote the review. */
-export function buildExplainPrompt(request: ExplainRequest, resumed: boolean): string {
+export function buildExplainPrompt(request: ExplainRequest, resumed: boolean, terms: VcsTerms = GIT_TERMS): string {
 	const { section, range } = request;
 	const current = [
 		`Section: "${section.title}" in ${section.file}, lines ${range.start}-${range.end} of the current file.`,
 		`Current summary: ${section.summary}`,
 		request.notes.length > 0 ? `Current notes:\n${request.notes.map((n) => `- line ${n.line}: ${n.text}`).join('\n')}` : 'Current notes: none.'
 	].join('\n');
-	const code = `The section's code now (current line, marker, text; "+" added since HEAD, "-" removed, " " unchanged):\n${listing(request)}`;
-	const intro = resumed
+	const code = `The section's code now (current line, marker, text; "+" added since ${terms.old}, "-" removed, " " unchanged):\n${listing(request)}`;
+	const changes = terms === GIT_TERMS ? 'the uncommitted changes' : 'the changes of a Perforce changelist';
+	const opening = resumed
 		? 'The reviewer asked for a more detailed explanation of one section of the review you wrote in this session. The code may have changed since; describe it as it is now.'
-		: `${INTRO}\n\nA review of the uncommitted changes (HEAD -> working tree) exists. The reviewer asked for a more detailed explanation of one of its sections.`;
-	return `${intro}\n\n${current}\n\n${code}\n\n${RULES}\n`;
+		: `${intro(terms)}\n\nA review of ${changes} (${terms.old} -> ${terms.new}) exists. The reviewer asked for a more detailed explanation of one of its sections.`;
+	return `${opening}\n\n${current}\n\n${code}\n\n${rules(terms)}\n`;
 }
 
 /** Asks the agent to explain a section in more detail. Continues the review session when it still exists. */
@@ -129,10 +133,11 @@ export async function explainSection(request: ExplainRequest, options: ExplainOp
 			claudePath: options.claudePath,
 			cwd: resume ? options.session!.cwd : options.repoRoot,
 			repoRoot: options.repoRoot,
-			prompt: buildExplainPrompt(request, resume),
+			prompt: buildExplainPrompt(request, resume, options.terms),
 			model: options.model,
 			resumeSessionId: resume ? options.session!.id : undefined,
 			schema: EXPLAIN_SCHEMA,
+			...options.agent,
 			onProgress: options.onProgress
 		});
 		options.onStart?.(agent);

@@ -7,7 +7,7 @@ import { DiffLine, FileDiff, Hunk, LineRange, mapRange } from '../core/diff';
 import { ReviewCategory, ReviewSection } from '../core/review';
 import { hunksInRanges, selectHunks, selectLines } from '../core/stager';
 import { AppState } from './state';
-import { config, DiffView, docContext, DocContext, errorMessage, log, parseVirtualUri, SCHEME, Side, virtualUri } from './util';
+import { config, DiffView, docContext, DocContext, errorMessage, log, parseVirtualUri, SCHEME, Side, uiTerms, virtualUri } from './util';
 
 /** Serves HEAD and index versions of files. */
 export class ContentProvider implements vscode.TextDocumentContentProvider {
@@ -231,6 +231,7 @@ export class DiffController implements vscode.Disposable {
 
 		const entry = repo.status.find((e) => e.path === rel);
 		const name = path.posix.basename(rel);
+		const terms = uiTerms(repo);
 		let left: vscode.Uri;
 		let right: vscode.Uri;
 		let title: string;
@@ -238,13 +239,13 @@ export class DiffController implements vscode.Disposable {
 			const untracked = entry?.kind === 'untracked';
 			left = virtualUri(repo, { rel, ref: untracked ? 'EMPTY' : 'INDEX', view, side: 'old' });
 			right = entry?.y === 'D' ? virtualUri(repo, { rel, ref: 'EMPTY', view, side: 'new' }) : vscode.Uri.file(repo.absPath(rel));
-			title = `${name} (Index ↔ Working Tree)`;
+			title = `${name} (${terms.index} ↔ ${terms.worktree})`;
 		} else {
 			const diff = repo.staged.get(rel);
 			const oldRel = diff?.oldPath ?? rel;
 			left = virtualUri(repo, { rel: oldRel, ref: diff && diff.oldPath === null ? 'EMPTY' : 'HEAD', view, side: 'old' });
 			right = virtualUri(repo, { rel, ref: entry?.x === 'D' ? 'EMPTY' : 'INDEX', view, side: 'new' });
-			title = `${name} (HEAD ↔ Index)`;
+			title = `${name} (${terms.head} ↔ ${terms.index})`;
 		}
 
 		const selection = reveal?.side === 'new' ? new vscode.Range(reveal.range.start - 1, 0, reveal.range.start - 1, 0) : undefined;
@@ -476,8 +477,9 @@ export class DiffController implements vscode.Disposable {
 		}
 
 		const uri = doc.uri.toString();
+		const terms = uiTerms(repo);
 		if (ctx.view === 'unstaged' && repo.status.some((e) => e.path === ctx.rel && e.kind === 'untracked')) {
-			return [new vscode.CodeLens(new vscode.Range(0, 0, 0, 0), { title: '$(add) Stage file', command: 'explainYourself.stageFile', arguments: [ctx.rel] })];
+			return [new vscode.CodeLens(new vscode.Range(0, 0, 0, 0), { title: `$(add) ${terms.stage} file`, command: 'explainYourself.stageFile', arguments: [ctx.rel] })];
 		}
 
 		const diff = (ctx.view === 'unstaged' ? repo.unstaged : repo.staged).get(ctx.rel);
@@ -495,8 +497,8 @@ export class DiffController implements vscode.Disposable {
 			const counts = `${h.oldCount ? `-${h.oldCount}` : ''}${h.oldCount && h.newCount ? ' ' : ''}${h.newCount ? `+${h.newCount}` : ''}`;
 			lenses.push(
 				ctx.view === 'unstaged'
-					? new vscode.CodeLens(range, { title: `$(add) Stage hunk (${counts})`, command: 'explainYourself.stageHunk', arguments: [uri, anchor] })
-					: new vscode.CodeLens(range, { title: `$(remove) Unstage hunk (${counts})`, command: 'explainYourself.unstageHunk', arguments: [uri, anchor] })
+					? new vscode.CodeLens(range, { title: `$(add) ${terms.stage} hunk (${counts})`, command: 'explainYourself.stageHunk', arguments: [uri, anchor] })
+					: new vscode.CodeLens(range, { title: `$(remove) ${terms.unstage} hunk (${counts})`, command: 'explainYourself.unstageHunk', arguments: [uri, anchor] })
 			);
 		}
 		return lenses;
@@ -765,10 +767,11 @@ export class DiffController implements vscode.Disposable {
 				await doc.save();
 			}
 			const started = Date.now();
+			const terms = uiTerms(repo);
 			const done =
 				ctx.view === 'unstaged'
-					? await repo.stageLines(ctx.rel, select, `Stage ${what} in ${path.posix.basename(ctx.rel)}`)
-					: await repo.unstageLines(ctx.rel, select, `Unstage ${what} in ${path.posix.basename(ctx.rel)}`);
+					? await repo.stageLines(ctx.rel, select, `${terms.stage} ${what} in ${path.posix.basename(ctx.rel)}`)
+					: await repo.unstageLines(ctx.rel, select, `${terms.unstage} ${what} in ${path.posix.basename(ctx.rel)}`);
 			log(`${ctx.view === 'unstaged' ? 'Stage' : 'Unstage'} ${what} ${ctx.rel}: ${done ? 'ok' : 'nothing selected'} in ${Date.now() - started} ms`);
 			if (!done) {
 				vscode.window.setStatusBarMessage(`ExplainYourself: no ${ctx.view === 'unstaged' ? 'unstaged' : 'staged'} change at the cursor`, 2500);

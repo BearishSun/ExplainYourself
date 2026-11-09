@@ -7,19 +7,34 @@ import { setGitPath } from './core/exec';
 import { explainSection } from './core/explain';
 import { activeRulesFile, DEFAULT_REVIEW_RULES, userRulesFile } from './core/guidance';
 import { migrateUserData } from './core/legacy';
+import { clientInfo, pendingChanges, runP4, setP4Path } from './core/p4';
+import { defaultShadowRoot, pruneShadows } from './core/p4shadow';
 import { reviewDir, ReviewSection } from './core/review';
-import { SessionCandidate } from './core/sessions';
+import { claudeConfigDir, claudeConfigDirFor, SessionCandidate } from './core/sessions';
 import { selectSections } from './core/stager';
 import { StatusEntry } from './core/status';
+import { vcsTerms } from './core/vcs';
 import { ChangesTree } from './ui/changesTree';
 import { ClaudeAccount } from './ui/claude';
 import { ContentProvider, DiffController } from './ui/diffs';
 import { diffColorEnabled, ReviewView, setDiffColor } from './ui/reviewView';
 import { updateSkillIfInstalled, useInSession } from './ui/skill';
 import { AppState } from './ui/state';
-import { config, DiffView, errorMessage, log, SCHEME } from './ui/util';
+import { config, DiffView, errorMessage, log, SCHEME, uiTerms } from './ui/util';
 
+/** Repository used last in any window; reopened in windows without a folder. */
 const LAST_REPO_KEY = 'explainYourself.lastRepository';
+/** Git repository open in this VS Code workspace, reopened on startup. */
+const LAST_WORKSPACE_REPO_KEY = 'explainYourself.lastWorkspaceRepository';
+/** Perforce changelist open in this VS Code workspace, reopened on startup. */
+const LAST_P4_KEY = 'explainYourself.lastP4Change';
+
+interface LastP4Change {
+	cwd: string;
+	change: string;
+	client: string;
+	root: string;
+}
 
 type FileArg = string | { kind: 'file'; view: DiffView; entry: StatusEntry } | vscode.Uri | undefined;
 
@@ -32,8 +47,14 @@ export interface ExplainYourselfApi {
 
 export async function activate(context: vscode.ExtensionContext): Promise<ExplainYourselfApi> {
 	setGitPath(config().get<string>('gitPath') || 'git');
+	setP4Path(config().get<string>('p4Path') || 'p4');
 	const state = new AppState();
-	const account = new ClaudeAccount();
+	/** Claude profile of the open review, or of the first workspace folder while none is open. */
+	const accountConfigDir = () => {
+		const folder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+		return state.repo?.agent.configDir ?? (folder ? claudeConfigDirFor(folder) : undefined);
+	};
+	const account = new ClaudeAccount(accountConfigDir());
 	const diffs = new DiffController(state);
 	const reviewView = new ReviewView(context.extensionUri, state, account);
 	const tree = new ChangesTree(state);
@@ -45,17 +66,20 @@ export async function activate(context: vscode.ExtensionContext): Promise<Explai
 
 	const setRepoContext = () => {
 		vscode.commands.executeCommand('setContext', 'explainYourself.hasRepository', !!state.repo);
+		vscode.commands.executeCommand('setContext', 'explainYourself.vcs', state.repo?.vcs);
 		vscode.commands.executeCommand('setContext', 'explainYourself.canUndo', !!state.repo?.canUndo);
 		vscode.commands.executeCommand('setContext', 'explainYourself.canRedo', !!state.repo?.canRedo);
 	};
 	context.subscriptions.push(state.onDidChangeRepo(() => {
 		setRepoContext();
-		treeView.description = state.repo ? path.basename(state.repo.root) : undefined;
+		const p4 = state.repo?.p4;
+		treeView.description = p4 ? `CL ${p4.change}` : state.repo ? path.basename(state.repo.root) : undefined;
+		account.setConfigDir(accountConfigDir());
 	}));
 
 	const requireRepo = () => {
 		if (!state.repo) {
-			vscode.window.showWarningMessage('ExplainYourself: open a Git repository first.');
+			vscode.window.showWarningMessage('ExplainYourself: open a Git repository or a Perforce changelist first.');
 		}
 		return state.repo;
 	};
@@ -90,8 +114,24 @@ export async function activate(context: vscode.ExtensionContext): Promise<Explai
 	const openRepo = async (dir: string) => {
 		await state.openRepository(dir);
 		await context.globalState.update(LAST_REPO_KEY, state.repo!.root);
+		await context.workspaceState.update(LAST_WORKSPACE_REPO_KEY, state.repo!.root);
+		await context.workspaceState.update(LAST_P4_KEY, undefined);
 		setRepoContext();
+		updateSkillIfInstalled(context.extensionPath, [claudeConfigDir(), state.repo!.agent.configDir]);
 	};
+
+	const openP4 = async (cwd: string, change: string, known?: { client: string; root: string }) => {
+		await state.openP4Change(cwd, change, known);
+		const p4 = state.repo!.p4!;
+		const last: LastP4Change = { cwd, change, client: p4.client, root: p4.root };
+		await context.workspaceState.update(LAST_P4_KEY, last);
+		await context.workspaceState.update(LAST_WORKSPACE_REPO_KEY, undefined);
+		setRepoContext();
+		updateSkillIfInstalled(context.extensionPath, [claudeConfigDir(), state.repo!.agent.configDir]);
+	};
+
+	/** Directory p4 runs in to find the client: the open changelist's root, or the first workspace folder. */
+	const p4Cwd = () => state.repo?.p4?.root ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
 
 	/** Stages every unstaged change inside the given sections, and the small changes next to them, as one undo step. */
 	const stageSections = async (sections: ReviewSection[], label: string) => {
@@ -126,7 +166,52 @@ export async function activate(context: vscode.ExtensionContext): Promise<Explai
 			vscode.commands.executeCommand('workbench.view.extension.explainYourself');
 		}
 	});
+	register('explainYourself.switchSource', async () => {
+		const pick = await vscode.window.showQuickPick(
+			[
+				{ label: '$(folder-opened) Git repository…', command: 'explainYourself.openRepository' },
+				{ label: '$(git-pull-request) Perforce changelist…', command: 'explainYourself.openP4Changelist' }
+			],
+			{ title: 'Review changes of' }
+		);
+		if (pick) {
+			await vscode.commands.executeCommand(pick.command);
+		}
+	});
+	register('explainYourself.openP4Changelist', async () => {
+		const cwd = p4Cwd();
+		if (!cwd) {
+			vscode.window.showWarningMessage('ExplainYourself: open a folder of a Perforce workspace first.');
+			return;
+		}
+		const conn = { cwd, client: config().get<string>('p4Client') || undefined };
+		const info = await clientInfo(runP4, conn);
+		const changes = await pendingChanges(runP4, { ...conn, client: info.client }, info.client);
+		const keep = new Set([...changes.map((c) => c.change), ...(state.repo?.p4 ? [state.repo.p4.change] : [])]);
+		pruneShadows(defaultShadowRoot(), info.client, keep)
+			.then((removed) => removed.length > 0 && log(`Removed the review data of changelists no longer pending: ${removed.join(', ')}`))
+			.catch((e) => log(`Could not remove old review data: ${errorMessage(e)}`));
+		type Item = vscode.QuickPickItem & { change?: string };
+		const items: Item[] = [
+			...changes.map((c) => ({ label: c.change, description: c.description.split(/\r?\n/)[0], change: c.change })),
+			{ label: 'default', description: 'The default changelist', change: 'default' },
+			{ label: '$(edit) Enter a number…' }
+		];
+		const pick = await vscode.window.showQuickPick(items, { title: `Pending changelist of ${info.client} to review`, matchOnDescription: true });
+		if (!pick) {
+			return;
+		}
+		const change =
+			pick.change ??
+			(await vscode.window.showInputBox({ title: 'Changelist number', validateInput: (v) => (/^\d+$|^default$/.test(v.trim()) ? undefined : 'A changelist number, or "default"') }))?.trim();
+		if (!change) {
+			return;
+		}
+		await openP4(cwd, change);
+		vscode.commands.executeCommand('workbench.view.extension.explainYourself');
+	});
 	register('explainYourself.refresh', async () => {
+		await state.syncP4();
 		await requireRepo()?.refresh();
 		await state.reloadReview();
 	});
@@ -139,27 +224,27 @@ export async function activate(context: vscode.ExtensionContext): Promise<Explai
 	register('explainYourself.stageFile', async (arg: FileArg, selected?: unknown[]) => {
 		const files = filesOf(arg, selected);
 		if (files.length > 0) {
-			await requireRepo()?.stageFiles(files, `Stage ${files.length === 1 ? path.posix.basename(files[0]) : `${files.length} files`}`);
+			await requireRepo()?.stageFiles(files, `${uiTerms(state.repo).stage} ${files.length === 1 ? path.posix.basename(files[0]) : `${files.length} files`}`);
 		}
 	});
 	register('explainYourself.unstageFile', async (arg: FileArg, selected?: unknown[]) => {
 		const files = filesOf(arg, selected);
 		if (files.length > 0) {
-			await requireRepo()?.unstageFiles(files, `Unstage ${files.length === 1 ? path.posix.basename(files[0]) : `${files.length} files`}`);
+			await requireRepo()?.unstageFiles(files, `${uiTerms(state.repo).unstage} ${files.length === 1 ? path.posix.basename(files[0]) : `${files.length} files`}`);
 		}
 	});
 	register('explainYourself.stageAll', async () => {
 		const repo = requireRepo();
 		const files = repo?.unstagedEntries.map((e) => e.path) ?? [];
 		if (files.length > 0) {
-			await repo!.stageFiles(files, 'Stage all');
+			await repo!.stageFiles(files, `${uiTerms(repo).stage} all`);
 		}
 	});
 	register('explainYourself.unstageAll', async () => {
 		const repo = requireRepo();
 		const files = repo?.stagedEntries.map((e) => e.path) ?? [];
 		if (files.length > 0) {
-			await repo!.unstageFiles(files, 'Unstage all');
+			await repo!.unstageFiles(files, `${uiTerms(repo).unstage} all`);
 		}
 	});
 	register('explainYourself.stageSelection', () => diffs.stageSelection());
@@ -181,9 +266,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<Explai
 			const minutes = Math.round((Date.now() - d.getTime()) / 60000);
 			return minutes < 60 ? `${minutes} min ago` : minutes < 48 * 60 ? `${Math.round(minutes / 60)} h ago` : `${Math.round(minutes / 1440)} days ago`;
 		};
+		const change = state.repo?.p4?.change;
 		const item = (s: SessionCandidate): Item => ({
 			label: s.title || s.sessionId,
-			description: `${s.writtenLines > 0 ? `wrote ${s.writtenLines} changed line(s)` : 'none of its edits are uncommitted'} · last edit ${ago(s.lastEdit ?? s.lastActive)}`,
+			description: `${s.mentionsChange && change ? `worked on CL ${change} · ` : ''}${
+				s.writtenLines > 0 ? `wrote ${s.writtenLines} changed line(s)` : `none of its edits are ${change ? 'in the changelist' : 'uncommitted'}`
+			} · last edit ${ago(s.lastEdit ?? s.lastActive)}`,
 			detail: `${Object.keys(s.editedFiles).length} changed file(s): ${Object.keys(s.editedFiles).map((f) => f.split('/').pop()).slice(0, 6).join(', ')}`,
 			choice: s
 		});
@@ -275,7 +363,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Explai
 		}
 		await vscode.window.showTextDocument(file);
 	});
-	register('explainYourself.useInSession', () => useInSession(context.extensionPath, state.repo?.root));
+	register('explainYourself.useInSession', () => useInSession(context.extensionPath, state.repo?.root, state.repo?.agent.configDir, state.repo?.p4?.change));
 
 	register('explainYourself.openSection', (id: string) => diffs.openSection(id));
 	register('explainYourself.compareSection', (arg: string | vscode.CommentThread) => {
@@ -299,13 +387,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<Explai
 		const all = (state.review?.categories ?? []).flatMap((c) => c.sections);
 		const index = all.indexOf(found.section);
 		const next = [...all.slice(index + 1), ...all.slice(0, index)].find((s) => state.sectionStatus(s) === 'pending');
-		await stageSections([found.section], `Stage section "${found.section.title}"`);
+		await stageSections([found.section], `${uiTerms(state.repo).stage} section "${found.section.title}"`);
 		if (next && config().get('jumpToNextSection', true)) {
 			await diffs.openSection(next.id);
 			reviewView.follow(next.id);
 		}
 	});
 	register('explainYourself.stageSectionLabel', (thread: vscode.CommentThread) => vscode.commands.executeCommand('explainYourself.stageSection', thread));
+	register('explainYourself.markSectionReviewed', (thread: vscode.CommentThread) => vscode.commands.executeCommand('explainYourself.stageSection', thread));
 	register('explainYourself.revealSection', (thread: vscode.CommentThread) => {
 		const id = diffs.sectionOfThread(thread);
 		if (id) {
@@ -344,6 +433,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<Explai
 						model: config().get<string>('model', 'claude-sonnet-5-5') || undefined,
 						repoRoot: state.repo!.root,
 						session: source.reviewSessionId && source.reviewCwd && fs.existsSync(source.reviewCwd) ? { id: source.reviewSessionId, cwd: source.reviewCwd } : undefined,
+						agent: state.repo!.agent,
+						terms: vcsTerms(state.repo!.p4Info),
 						onStart: (run) => token.onCancellationRequested(() => run.cancel())
 					})
 			);
@@ -362,12 +453,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<Explai
 	});
 	register('explainYourself.stageUncovered', async () => {
 		const sections = state.uncoveredSections();
-		await stageSections(sections, `Stage ${sections.length === 1 ? 'the change' : `${sections.length} changes`} not covered by the review`);
+		await stageSections(sections, `${uiTerms(state.repo).stage} ${sections.length === 1 ? 'the change' : `${sections.length} changes`} not covered by the review`);
 	});
 	register('explainYourself.stageCategory', async (id: string) => {
 		const category = state.review?.categories.find((c) => c.id === id);
 		if (category) {
-			await stageSections(category.sections, `Stage category "${category.title}"`);
+			await stageSections(category.sections, `${uiTerms(state.repo).stage} category "${category.title}"`);
 		}
 	});
 
@@ -437,6 +528,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<Explai
 		if (e.affectsConfiguration('explainYourself.gitPath')) {
 			setGitPath(config().get<string>('gitPath') || 'git');
 		}
+		if (e.affectsConfiguration('explainYourself.p4Path')) {
+			setP4Path(config().get<string>('p4Path') || 'p4');
+		}
 		if (e.affectsConfiguration('explainYourself.diffAlgorithm') && state.repo) {
 			state.repo.diffAlgorithm = config().get<string>('diffAlgorithm', 'histogram');
 			state.scheduleRefresh();
@@ -450,9 +544,21 @@ export async function activate(context: vscode.ExtensionContext): Promise<Explai
 	updateSkillIfInstalled(context.extensionPath);
 	offerDiffCodeLens(context);
 
-	// Open the workspace repository, or the one used last.
-	const candidates = [...(vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath), context.globalState.get<string>(LAST_REPO_KEY)].filter((p): p is string => !!p);
-	for (const dir of candidates) {
+	// Reopen what this workspace reviewed last; otherwise a workspace folder's repository. The repository used last in
+	// another window opens only in a window without folders, so a Perforce workspace shows the changelist choice instead.
+	const lastP4 = context.workspaceState.get<LastP4Change>(LAST_P4_KEY);
+	if (lastP4) {
+		try {
+			await openP4(lastP4.cwd, lastP4.change, { client: lastP4.client, root: lastP4.root });
+		} catch (e) {
+			log(`Could not reopen changelist ${lastP4.change}: ${errorMessage(e)}`);
+		}
+	}
+	const folders = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
+	const candidates = [context.workspaceState.get<string>(LAST_WORKSPACE_REPO_KEY), ...folders, ...(folders.length === 0 ? [context.globalState.get<string>(LAST_REPO_KEY)] : [])].filter(
+		(p): p is string => !!p
+	);
+	for (const dir of state.repo ? [] : candidates) {
 		try {
 			await openRepo(dir);
 			break;

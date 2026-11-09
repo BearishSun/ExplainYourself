@@ -1,6 +1,7 @@
 import { ChangeSet } from './changes';
 import { ReviewGuidance } from './guidance';
 import { REVIEW_PROMPT_START, SessionCandidate } from './sessions';
+import { GIT_TERMS, VcsTerms, vcsTerms } from './vcs';
 
 export type PromptMode =
 	| { kind: 'fresh'; sessions: SessionCandidate[] }
@@ -13,7 +14,7 @@ function fileList(changes: ChangeSet): string {
 		.join('\n');
 }
 
-function sessionBlock(mode: PromptMode): string {
+function sessionBlock(mode: PromptMode, terms: VcsTerms): string {
 	if (mode.kind === 'session') {
 		return [
 			'## Context from this session',
@@ -35,7 +36,7 @@ function sessionBlock(mode: PromptMode): string {
 	if (mode.sessions.length === 0) {
 		return [
 			'## Context from earlier sessions',
-			'No recent Claude Code session transcript edited these files. Derive intent from the code, commit history (git log) and comments only.'
+			`No recent Claude Code session transcript edited these files. Derive intent from the code, ${terms.history} and comments only.`
 		].join('\n');
 	}
 
@@ -59,8 +60,20 @@ function sessionBlock(mode: PromptMode): string {
 	].join('\n');
 }
 
-/** Tells the agent which paths are inside submodules, which are separate repositories. */
-function submoduleNote(changes: ChangeSet): string {
+/** Tells the agent which paths are inside submodules, which are separate repositories, or which changelist it reviews. */
+function sourceNote(changes: ChangeSet): string {
+	if (changes.p4) {
+		const { change, client, description, binaryFiles } = changes.p4;
+		const name = change === 'default' ? 'the default changelist' : `changelist ${change}`;
+		const lines = [`- The change set is Perforce ${name} of client \`${client}\`. Old lines are the revision each file was opened at; new lines are the file in the workspace. p4 commands see the client.`];
+		if (description) {
+			lines.push(`- Changelist description:\n${description.replace(/^/gm, '  > ')}`);
+		}
+		if (binaryFiles.length > 0) {
+			lines.push(`- Binary files in the changelist, which you cannot read; mention them in a category's text where they matter: ${binaryFiles.map((f) => `\`${f}\``).join(', ')}`);
+		}
+		return lines.join('\n') + '\n';
+	}
 	if (changes.submodules.length === 0) {
 		return '';
 	}
@@ -99,11 +112,13 @@ ${guidance.rules}${instructions}
 - Look for findings actively while reading the code, but omit concerns where you find nothing. Do not invent issues.`;
 }
 
-export const INTRO = `${REVIEW_PROMPT_START} A human reviewer will read your categories and summaries next to the diff and stage each change once they understand and accept it.
+export function intro(terms: VcsTerms): string {
+	return `${REVIEW_PROMPT_START} A human reviewer will read your categories and summaries next to the diff and ${terms.accept} each change once they understand and accept it.
 
 Assume the reviewer is a competent engineer who is completely unfamiliar with this code. Explain the role of each component and domain term on first mention. Prefer concrete statements ("Load() now retries three times before failing") over vague ones ("improves robustness").
 
 All text fields are rendered as Markdown. Wrap every code identifier, type, file name, setting, command and literal value in backticks, for example \`GpuDevice::EndFrame()\` or \`gpu.TransientIdleFrames\`. Use "- " bullet lists for enumerations of three or more items, and separate paragraphs with a blank line.`;
+}
 
 const CATEGORY_RULES = `   - title: a short noun phrase.
    - oldBehavior: what the affected code did before the change. Name the components involved and their role. For new functionality, say what was missing.
@@ -111,18 +126,18 @@ const CATEGORY_RULES = `   - title: a short noun phrase.
    - concerns (optional): review findings (see "Review checks") that do not belong to a single section, for example duplication between two sections or an architectural problem of the whole category.
    - sections: the regions of code the reviewer must read to understand the category.`;
 
-const SECTION_RULES = `   - A section is a region of code that is meaningful for understanding the change, not only the changed lines. When a function changed meaningfully, mark the whole function so the reviewer reads the new version as a unit. When only a small part of a large function changed, mark that part plus the smallest enclosing construct needed to understand it (a branch, a loop, a block).
+const sectionRules = (t: VcsTerms) => `   - A section is a region of code that is meaningful for understanding the change, not only the changed lines. When a function changed meaningfully, mark the whole function so the reviewer reads the new version as a unit. When only a small part of a large function changed, mark that part plus the smallest enclosing construct needed to understand it (a branch, a loop, a block).
    - A method or function whose implementation is longer than 30 lines always gets a section of its own. Never put other code, such as a neighbouring method, in the same section.
-   - newStart/newEnd: 1-based inclusive lines in the working tree version (the "new" column). Required unless the section covers removed code only. A section that covers a declaration or definition starts at the first line of the documentation comment above it, and ends at its last line, such as the closing brace. Take the numbers from the "new" column of the annotated diff; do not count lines yourself.
-   - oldStart/oldEnd: 1-based inclusive lines in the HEAD version (the "old" column). Give them when removed or replaced code matters for understanding, for example a deleted or rewritten function. Otherwise omit them.
+   - newStart/newEnd: 1-based inclusive lines in the ${t.new} version (the "new" column). Required unless the section covers removed code only. A section that covers a declaration or definition starts at the first line of the documentation comment above it, and ends at its last line, such as the closing brace. Take the numbers from the "new" column of the annotated diff; do not count lines yourself.
+   - oldStart/oldEnd: 1-based inclusive lines in the ${t.old} version (the "old" column). Give them when removed or replaced code matters for understanding, for example a deleted or rewritten function. Otherwise omit them.
    - group (optional): a name shared by sections that show parts of one entity in different places, so the reviewer can jump between them. The main case is a declaration and its definition, for example a method added to a header and its implementation in the source file: give both sections the qualified name, such as "GpuDevice::EndFrame". Put grouped sections in the same category, give each part its own section, and do not group code only because one part calls the other.
-   - notes (optional): for a section that covers a method or function longer than 60 lines made of several distinct parts (for example argument checks, setup, the main loop, cleanup), add one note per part. line is the first working tree line of the part, inside the section; text is one or two sentences on what the part does. The reviewer sees each note as a comment above its part in the diff, not in the review panel. Do not add notes to shorter code, and do not repeat the summary.
+   - notes (optional): for a section that covers a method or function longer than 60 lines made of several distinct parts (for example argument checks, setup, the main loop, cleanup), add one note per part. line is the first ${t.new} line of the part, inside the section; text is one or two sentences on what the part does. The reviewer sees each note as a comment above its part in the diff, not in the review panel. Do not add notes to shorter code, and do not repeat the summary.
    - concerns (optional): review findings (see "Review checks") about the code in this section. The reviewer sees a warning icon next to the section and reads them on hover.
    - summary: 1-4 sentences on what this region does now and what changed in it, written for someone who has not seen it before. Mention the old behavior where it differs.
    - file: repository-relative path with forward slashes. Sections can point at unchanged files when a short piece of unchanged code is necessary to understand the change (for example a type definition), but keep those rare.
-   - Moved code: a diff shows code that moved as removed in one place and added in another, in full, so the reviewer cannot tell how much of it really changed. Look for it: code moved to another file, code in a renamed file, and code moved to another place in its file, relative to the code before and after it. For each move, the summary of the section at the new place starts by saying where the code came from and whether it moved unchanged or also changed. When it changed, name every change, however small, such as a renamed identifier, a changed condition or an added parameter, with where it is, so the reviewer reads those and skips the rest. Compare the removed and added text line by line to tell; do not guess from their size. The section at the old place, which holds only removed code, gets a one-line summary that points to the new place. Give both sections the same group, so the reviewer can jump between them. In a renamed file whose content git matched, the diff shows only the real changes: say in the file's first section that the file was renamed, and from where.
+   - Moved code: a diff shows code that moved as removed in one place and added in another, in full, so the reviewer cannot tell how much of it really changed. Look for it: code moved to another file, code in a renamed file, and code moved to another place in its file, relative to the code before and after it. For each move, the summary of the section at the new place starts by saying where the code came from and whether it moved unchanged or also changed. When it changed, name every change, however small, such as a renamed identifier, a changed condition or an added parameter, with where it is, so the reviewer reads those and skips the rest. Compare the removed and added text line by line to tell; do not guess from their size. The section at the old place, which holds only removed code, gets a one-line summary that points to the new place. Give both sections the same group, so the reviewer can jump between them. In a renamed file whose content ${t === GIT_TERMS ? 'git' : 'the diff'} matched, the diff shows only the real changes: say in the file's first section that the file was renamed, and from where.
    - Every changed line ("-" or "+") must belong to at least one section. An empty or binary file has no lines and needs no section; mention it in its category's text when it matters. Each changed line should belong to only one category where possible.
-   - Take line numbers from the annotated diff or from reading the files. Never estimate them. Use Read on the working tree file to find the exact start and end of a function.`;
+   - Take line numbers from the annotated diff or from reading the files. Never estimate them. Use Read on the ${t.new} file to find the exact start and end of a function.`;
 
 /** Builds the instructions for the review agent. */
 export function buildPrompt(root: string, changes: ChangeSet, mode: PromptMode, guidance: ReviewGuidance): string {
@@ -138,24 +153,26 @@ export function buildPrompt(root: string, changes: ChangeSet, mode: PromptMode, 
 					'It validates the file and loads it into the ExplainYourself extension. Fix any reported errors and run it again.'
 				].join('\n')
 			: '## Output\nReturn the review as structured output matching the provided JSON schema.';
+	const terms = vcsTerms(changes.p4);
+	const scope = changes.p4 ? 'from the base revision of each file to the workspace' : 'from HEAD to the working tree (staged, unstaged and untracked files)';
 
-	return `${INTRO}
+	return `${intro(terms)}
 
 ## Inputs
 - Repository root: ${root}
-- Annotated diff of all changes from HEAD to the working tree (staged, unstaged and untracked files): ${changes.annotatedPath}
-  Each file starts with "=== FILE: <path>". Each line shows the old line number (HEAD), the new line number (working tree), a marker (" " context, "-" removed, "+" added) and the text.
-${submoduleNote(changes)}- Changed files:
+- Annotated diff of all changes ${scope}: ${changes.annotatedPath}
+  Each file starts with "=== FILE: <path>". Each line shows the old line number (${terms.old}), the new line number (${terms.new}), a marker (" " context, "-" removed, "+" added) and the text.
+${sourceNote(changes)}- Changed files:
 ${fileList(changes)}
 
-${sessionBlock(mode)}
+${sessionBlock(mode, terms)}
 
 ## What to produce
 1. categories: group all changes into logical categories that can be reviewed and judged separately: a feature, a bug fix, a refactor, a rename sweep, test updates, build configuration, and so on. Use as few categories as make sense; a small change set can have one. Order the categories for the easiest reading; see "Reading order" below.
 2. For each category:
 ${CATEGORY_RULES}
 3. For each section:
-${SECTION_RULES}
+${sectionRules(terms)}
 4. title: one line, at most about 80 characters, naming what the change set does, for example "Transient heap pools and GPU memory aliasing".
 5. overview: 2-5 sentences that describe the whole change set.
 
@@ -175,7 +192,7 @@ ${output}
  * Follow-up prompt for the session that just wrote a review, when some changed lines have no section.
  * `coverageFile` lists them (see renderCoverage()). The agent returns only the sections it extends or adds.
  */
-export function buildCoveragePrompt(coverageFile: string): string {
+export function buildCoveragePrompt(coverageFile: string, terms: VcsTerms = GIT_TERMS): string {
 	return `Your review leaves some changed lines without a section, but every changed line must belong to a section. The review is otherwise complete; cover only these lines.
 
 ## Inputs
@@ -190,7 +207,7 @@ For each block of uncovered lines:
 Return only the categories and sections you extend or add. Leave out everything else; it stays as it is.
 
 Section rules:
-${SECTION_RULES}
+${sectionRules(terms)}
 
 ## Rules
 - Read the uncovered lines file first. Read the source files only where you need more context.
@@ -232,23 +249,24 @@ export function buildUpdatePrompt(root: string, changes: ChangeSet, reviewFile: 
 					'It validates the update, merges it into the review and loads it into the ExplainYourself extension. Fix any reported errors and run it again.'
 				].join('\n')
 			: '## Output\nReturn the update as structured output matching the provided JSON schema.';
+	const terms = vcsTerms(changes.p4);
 
-	return `${INTRO}
+	return `${intro(terms)}
 
 ${context} Update the review for these edits only. Everything else stays as it is: sections the edits do not touch keep their text, and their positions already follow the edits.
 
 ## Inputs
 - The edits since the review: ${updateFile}
-  Per file: the edits ("-" lines removed since the review, "+" lines added, with current line numbers), the sections they touch with their current positions, edited code that no section covers, and the current diff against HEAD around them. Files that changed too much, or whose HEAD moved, are marked to be reviewed again in full.
+  Per file: the edits ("-" lines removed since the review, "+" lines added, with current line numbers), the sections they touch with their current positions, edited code that no section covers, and the current diff against ${terms.old} around them. Files that changed too much, or whose ${terms.old} moved, are marked to be reviewed again in full.
 - Repository root: ${root}
 - Review (JSON; ids of categories and sections, their text, and positions in the reviewed version of each file): ${reviewFile}
-- Annotated diff of the complete current change set (HEAD -> working tree): ${changes.annotatedPath}
+- Annotated diff of the complete current change set (${terms.old} -> ${terms.new}): ${changes.annotatedPath}
   Read it only for files to review again in full, or when the context in the edits file is not enough.
-${submoduleNote(changes)}
+${sourceNote(changes)}
 ## What to produce
 Only the categories and sections that change, by id. Everything you leave out stays as it is.
 1. Sections the edits touch: for each, give its id and the fields that change, such as summary, newStart/newEnd, notes or concerns. Fields you leave out keep their value. Give the id with "remove": true when the section no longer has changes or no longer makes sense. Leave out a touched section that needs no change.
-2. Edited code that no section covers, when it differs from HEAD: extend a neighbouring section to cover it (give its id and the new range), or add a new section without an id, in the category it belongs to.
+2. Edited code that no section covers, when it differs from ${terms.old}: extend a neighbouring section to cover it (give its id and the new range), or add a new section without an id, in the category it belongs to.
 3. Files to review again in full: give every section the file needs. Give the id of a previous section you keep, with its current lines; previous sections you leave out are removed.
 4. Categories: list the category that holds each section you give, with its "id". Give title, oldBehavior, newBehavior or concerns only when they no longer describe the category after the update. Concerns, when given, replace all findings of the category. Add a new category, without an id and with title, oldBehavior and newBehavior, only when the new code fits no existing one; give "before" with the id of the category it should precede.
 5. To move a section to another category, list it under that category with its id. "before" with a section id places a section before it; without it, a section keeps its place, and a new one goes after the sections of the same file.
@@ -256,7 +274,7 @@ Only the categories and sections that change, by id. Everything you leave out st
 7. A category left without sections is removed.
 
 Section rules, for new sections and changed fields:
-${SECTION_RULES}
+${sectionRules(terms)}
 
 ${READING_ORDER}
 

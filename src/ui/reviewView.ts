@@ -157,7 +157,16 @@ export class ReviewView implements vscode.WebviewViewProvider {
 					? {
 							name: path.basename(repo.root),
 							root: repo.root,
-							branch: repo.branch,
+							branch: repo.p4 ? null : repo.branch,
+							p4: repo.p4
+								? {
+										change: repo.p4.change,
+										client: repo.p4.client,
+										description: repo.p4.description.split(/\r?\n/)[0] ?? '',
+										binaryFiles: repo.p4.binaryFiles,
+										warnings: s.p4Warnings
+									}
+								: null,
 							changes: repo.status.length,
 							submodules: repo.submodules.map((m) => ({
 								path: m.path,

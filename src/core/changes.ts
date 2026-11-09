@@ -1,9 +1,9 @@
 import { promises as fs } from 'fs';
 import * as path from 'path';
 import { FileDiff, LineRange, parseDiff } from './diff';
-import { git } from './exec';
 import { reviewDir } from './review';
 import { addedLineKey } from './sessions';
+import { P4ChangeInfo } from './vcs';
 import { prefixDiff, Workspace, WorkspacePart } from './workspace';
 
 /** Summary of one changed file in the full HEAD -> working tree change set. */
@@ -25,6 +25,8 @@ export interface ChangeSet {
 	contextDiffs: Map<string, FileDiff>;
 	/** Submodules whose changes the change set includes. */
 	submodules: string[];
+	/** Set when the change set is a Perforce changelist. */
+	p4?: P4ChangeInfo;
 }
 
 const CONTEXT_LINES = 8;
@@ -85,7 +87,7 @@ async function partDiff(ws: Workspace, part: WorkspacePart, context: number): Pr
 	const { repo, prefix } = part;
 	const base = repo.head ?? repo.emptyTree;
 	const args = ['diff', `-U${context}`, '--no-ext-diff', '--no-textconv', '--full-index', '-M', `--diff-algorithm=${repo.diffAlgorithm}`, '--src-prefix=a/', '--dst-prefix=b/', base];
-	const out = await git(repo.root, args, { readOnly: true });
+	const out = await repo.git(args, { readOnly: true });
 	return parseDiff(out.toString('latin1'))
 		.map((d) => prefixDiff(d, prefix))
 		.filter((d) => ws.status.some((e) => e.path === d.path) || !ws.selectedSubmodules.includes(d.path));
@@ -128,6 +130,8 @@ export async function loadFullDiff(ws: Workspace): Promise<Map<string, FileDiff>
 
 /** Builds the full change set (HEAD -> working tree, untracked files included) and writes the annotated diff. */
 export async function buildChangeSet(ws: Workspace): Promise<ChangeSet> {
+	// Without a server, a changelist is reviewed as last synced.
+	await ws.sync().catch(() => undefined);
 	await ws.refresh();
 	const [contextDiffs, zeroDiffs] = await Promise.all([
 		Promise.all(ws.parts().map((p) => partDiff(ws, p, CONTEXT_LINES))),
@@ -192,14 +196,25 @@ export async function buildChangeSet(ws: Workspace): Promise<ChangeSet> {
 		});
 	}
 
+	const p4 = ws.p4Info;
+	for (const file of p4?.binaryFiles ?? []) {
+		sections.push(`=== FILE: ${file} (binary file in the changelist; content not shown)\n`);
+	}
+
 	const dir = reviewDir(ws.gitDir);
 	await fs.mkdir(dir, { recursive: true });
 	const annotatedPath = path.join(dir, 'changes.txt');
-	const legend = [
-		'Annotated change set: HEAD -> working tree (staged, unstaged and untracked changes).',
-		'Columns: old line (HEAD) | new line (working tree) | marker (" " context, "-" removed, "+" added) | text.',
-		''
-	].join('\n');
-	await fs.writeFile(annotatedPath, legend + sections.join('\n'), 'utf8');
-	return { files, annotatedPath, diffs, contextDiffs: new Map(contextDiffs.flat().map((d) => [d.path, d])), submodules: ws.selectedSubmodules };
+	const legend = (
+		p4
+			? [
+					`Annotated change set: Perforce changelist ${p4.change}, base revision (the revision each file was opened at) -> workspace file.`,
+					'Columns: old line (base revision) | new line (workspace) | marker (" " context, "-" removed, "+" added) | text.'
+				]
+			: [
+					'Annotated change set: HEAD -> working tree (staged, unstaged and untracked changes).',
+					'Columns: old line (HEAD) | new line (working tree) | marker (" " context, "-" removed, "+" added) | text.'
+				]
+	).join('\n');
+	await fs.writeFile(annotatedPath, `${legend}\n${sections.join('\n')}`, 'utf8');
+	return { files, annotatedPath, diffs, contextDiffs: new Map(contextDiffs.flat().map((d) => [d.path, d])), submodules: ws.selectedSubmodules, p4 };
 }

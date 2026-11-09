@@ -2,7 +2,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { StatusEntry, isStaged, isUnstaged } from '../core/status';
 import { AppState } from './state';
-import { DiffView } from './util';
+import { DiffView, uiTerms } from './util';
 
 type Node = { kind: 'group'; view: DiffView; entries: StatusEntry[] } | { kind: 'file'; view: DiffView; entry: StatusEntry };
 
@@ -48,7 +48,8 @@ export class ChangesTree implements vscode.TreeDataProvider<Node> {
 
 	getTreeItem(node: Node): vscode.TreeItem {
 		if (node.kind === 'group') {
-			const label = node.view === 'staged' ? 'Staged' : 'Changes';
+			const terms = uiTerms(this.state.repo);
+			const label = node.view === 'staged' ? terms.staged : terms.changes;
 			const item = new vscode.TreeItem(`${label} (${node.entries.length})`, vscode.TreeItemCollapsibleState.Expanded);
 			item.contextValue = `group-${node.view}`;
 			item.id = `group-${node.view}`;

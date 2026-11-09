@@ -9,6 +9,7 @@ import { deriveOldRange, findCoverage, sectionStatus, SectionStatus, UncoveredCh
 import { FileDiff, LineRange } from '../core/diff';
 import { generateReview, GenerateOptions, GenerateSource } from '../core/generate';
 import { migrateRepositoryData } from '../core/legacy';
+import { P4Shadow } from '../core/p4shadow';
 import { adoptSnapshot, computeFingerprints, DELETED, loadReview, Review, ReviewCategory, ReviewSection, reviewDir, saveReview, SectionNote } from '../core/review';
 import { loadSubmoduleSelection, saveSubmoduleSelection, Workspace } from '../core/workspace';
 import { config, log } from './util';
@@ -41,6 +42,9 @@ export class AppState implements vscode.Disposable {
 	/** Files changed on disk since the review was generated, outside of tracked editor edits. */
 	staleFiles = new Set<string>();
 	generation?: GenerationState;
+	/** Messages of the last sync of an open Perforce changelist. */
+	p4Warnings: string[] = [];
+	private syncing = false;
 
 	/** Section ranges and note lines moved along with edits made since the review was written. */
 	private readonly newRanges = new Map<string, LineRange | undefined>();
@@ -82,14 +86,31 @@ export class AppState implements vscode.Disposable {
 	async openRepository(dir: string): Promise<void> {
 		const repo = await Workspace.open(dir);
 		await migrateRepositoryData(repo.gitDir);
-		repo.diffAlgorithm = config().get<string>('diffAlgorithm', 'histogram');
 		// Submodules chosen earlier, or the ones the last review covered.
 		const selection = (await loadSubmoduleSelection(repo.gitDir)) ?? (await loadReview(repo.gitDir))?.submodules ?? [];
 		await repo.setSubmodules(selection).catch((e) => log(`Could not open submodules: ${e}`));
+		await this.open(repo);
+	}
+
+	/**
+	 * Opens a pending Perforce changelist of the client that `cwd` belongs to. `known` gives the client and root
+	 * from an earlier open, so that a changelist synced before opens without a server.
+	 */
+	async openP4Change(cwd: string, change: string, known?: { client: string; root: string }): Promise<void> {
+		const client = config().get<string>('p4Client') || undefined;
+		const shadow = await P4Shadow.open({ conn: { cwd, client }, change, known: client && known && known.client !== client ? undefined : known });
+		const { workspace, warnings } = await Workspace.openP4(shadow);
+		await this.open(workspace);
+		this.setP4Warnings(warnings);
+	}
+
+	private async open(repo: Workspace): Promise<void> {
+		repo.diffAlgorithm = config().get<string>('diffAlgorithm', 'histogram');
 		this.repoDisposables.forEach((d) => d.dispose());
 		this.repoDisposables = [];
 		this.repo = repo;
 		this.review = undefined;
+		this.p4Warnings = [];
 		this.newRanges.clear();
 		this.noteLines.clear();
 		this.snapshots.clear();
@@ -102,6 +123,13 @@ export class AppState implements vscode.Disposable {
 			const p = uri.fsPath;
 			if (p.includes(`${path.sep}.git${path.sep}`) && !/[\\/](index|HEAD|refs[\\/].*)$/.test(p)) {
 				return;
+			}
+			// A Perforce workspace is mostly files outside the changelist, such as build output.
+			if (repo.p4) {
+				const rel = repo.relPath(p);
+				if (!rel || !repo.p4.hasFile(rel)) {
+					return;
+				}
 			}
 			this.scheduleRefresh();
 		};
@@ -125,9 +153,52 @@ export class AppState implements vscode.Disposable {
 		reviewWatcher.onDidDelete(onReview);
 		this.repoDisposables.push(reviewWatcher);
 
+		if (repo.p4) {
+			// Files join and leave a changelist on the server, which no file event reports.
+			const seconds = Math.max(5, config().get<number>('p4RefreshSeconds', 30));
+			const timer = setInterval(() => this.syncP4(), seconds * 1000);
+			this.repoDisposables.push({ dispose: () => clearInterval(timer) });
+			this.repoDisposables.push(vscode.window.onDidChangeWindowState((s) => s.focused && this.syncP4()));
+		}
+
 		await repo.refresh();
 		await this.reloadReview();
 		this.repoEmitter.fire('all');
+	}
+
+	/** Brings an open Perforce changelist in line with the server. Nothing to do for git. */
+	async syncP4(): Promise<void> {
+		const repo = this.repo;
+		if (!repo?.p4 || this.syncing) {
+			return;
+		}
+		this.syncing = true;
+		try {
+			const warnings = await repo.sync();
+			if (this.repo === repo) {
+				this.setP4Warnings(warnings);
+			}
+		} catch (e) {
+			if (this.repo === repo) {
+				this.setP4Warnings([`Showing the changelist as last synced: ${e instanceof Error ? e.message : String(e)}`]);
+			}
+		} finally {
+			this.syncing = false;
+		}
+	}
+
+	/** Shows new sync warnings once, and keeps the current ones for the review panel. */
+	private setP4Warnings(warnings: string[]): void {
+		const fresh = warnings.filter((w) => !this.p4Warnings.includes(w));
+		const changed = fresh.length > 0 || warnings.length !== this.p4Warnings.length;
+		this.p4Warnings = warnings;
+		for (const w of fresh) {
+			log(w);
+			vscode.window.showWarningMessage(`ExplainYourself: ${w}`);
+		}
+		if (changed) {
+			this.reviewEmitter.fire();
+		}
 	}
 
 	/** Includes the given submodules in the workspace and remembers the choice. */

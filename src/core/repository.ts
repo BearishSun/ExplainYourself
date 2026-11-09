@@ -1,7 +1,7 @@
-import { promises as fs } from 'fs';
+import { existsSync, promises as fs } from 'fs';
 import * as path from 'path';
 import { DiffLine, FileDiff, isNullSha, parseDiff } from './diff';
-import { git, gitText } from './exec';
+import { git, GitOptions, gitText } from './exec';
 import { writeLooseBlob } from './objects';
 import { applyForward, applyReverse, remainingHunks } from './stager';
 import { isStaged, isUnstaged, parseStatus, StatusEntry } from './status';
@@ -30,8 +30,20 @@ interface UndoOp {
 
 export type ChangeListener = (paths: string[] | 'all') => void;
 
+/** A git dir kept apart from its work tree, which its `core.worktree` setting names. */
+export interface GitLocation {
+	gitDir: string;
+	/**
+	 * 'no': status never lists untracked files, so only paths in the index are visible. New files are then
+	 * kept in the index as intent-to-add entries when unstaging would otherwise drop them.
+	 */
+	untrackedFiles: 'all' | 'no';
+}
+
 const MAX_UNDO = 200;
 const GITLINK = '160000';
+const EMPTY_BLOB_SHA1 = 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391';
+const EMPTY_BLOB_SHA256 = '473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813';
 
 /** Submodule entries point at a commit; their diff text ("Subproject commit ...") is not file content. */
 function isGitlink(diff: FileDiff): boolean {
@@ -73,16 +85,31 @@ export class Repository {
 		readonly gitDir: string,
 		readonly objectsDir: string,
 		readonly sha1: boolean,
-		readonly emptyTree: string
+		readonly emptyTree: string,
+		readonly untrackedFiles: 'all' | 'no',
+		/** Global git options that select the repository: `--git-dir` for a separate git dir. */
+		private readonly gitArgs: string[]
 	) {}
 
-	static async open(dir: string): Promise<Repository> {
-		const out = await gitText(dir, ['rev-parse', '--show-toplevel', '--absolute-git-dir', '--git-path', 'objects', '--show-object-format'], { readOnly: true });
+	/** Opens the repository containing `dir`, or the separate git dir `location` names. */
+	static async open(dir: string, location?: GitLocation): Promise<Repository> {
+		const gitArgs = location ? [`--git-dir=${path.resolve(location.gitDir)}`] : [];
+		const out = await gitText(dir, [...gitArgs, 'rev-parse', '--show-toplevel', '--absolute-git-dir', '--git-path', 'objects', '--show-object-format'], { readOnly: true });
 		const [top, gitDir, objects, format] = out.split(/\r?\n/);
 		const root = path.resolve(top);
 		const objectsDir = path.resolve(root, objects);
 		const emptyTree = (await gitText(root, ['hash-object', '-t', 'tree', '--stdin'], { input: '' })).trim();
-		return new Repository(root, path.resolve(gitDir), objectsDir, format === 'sha1', emptyTree);
+		return new Repository(root, path.resolve(gitDir), objectsDir, format === 'sha1', emptyTree, location?.untrackedFiles ?? 'all', gitArgs);
+	}
+
+	/** Runs git in this repository and returns stdout. */
+	git(args: string[], options: GitOptions = {}): Promise<Buffer> {
+		return git(this.root, [...this.gitArgs, ...args], options);
+	}
+
+	/** Runs git in this repository and returns stdout decoded as UTF-8. */
+	gitText(args: string[], options: GitOptions = {}): Promise<string> {
+		return gitText(this.root, [...this.gitArgs, ...args], options);
 	}
 
 	onDidChange(listener: ChangeListener): { dispose(): void } {
@@ -130,13 +157,13 @@ export class Repository {
 
 	private async diffUnstaged(paths?: string[]): Promise<FileDiff[]> {
 		const args = ['diff', ...this.diffArgs(), '--no-renames'];
-		const out = await git(this.root, paths ? [...args, '--', ...paths] : args, { readOnly: true });
+		const out = await this.git(paths ? [...args, '--', ...paths] : args, { readOnly: true });
 		return parseDiff(out.toString('latin1'));
 	}
 
 	private async diffStaged(paths?: string[]): Promise<FileDiff[]> {
 		const args = ['diff', '--cached', ...this.diffArgs(), '-M', this.head ?? this.emptyTree];
-		const out = await git(this.root, paths ? [...args, '--', ...paths] : args, { readOnly: true });
+		const out = await this.git(paths ? [...args, '--', ...paths] : args, { readOnly: true });
 		return parseDiff(out.toString('latin1'));
 	}
 
@@ -152,7 +179,7 @@ export class Repository {
 				this.refreshAgain = false;
 				const writes = this.writes;
 				const indexStamp = await this.indexStamp();
-				const statusOut = await git(this.root, ['status', '--porcelain=v2', '-z', '--branch', '--untracked-files=all'], { readOnly: true });
+				const statusOut = await this.git(['status', '--porcelain=v2', '-z', '--branch', `--untracked-files=${this.untrackedFiles}`], { readOnly: true });
 				const status = parseStatus(statusOut);
 				const stamps = await this.fileStampsOf(status.entries.filter(isUnstaged).map((e) => e.path));
 				this.head = status.head;
@@ -241,7 +268,7 @@ export class Repository {
 			return cached;
 		}
 
-		const content = await git(this.root, ['cat-file', 'blob', sha!], { readOnly: true });
+		const content = await this.git(['cat-file', 'blob', sha!], { readOnly: true });
 		this.cacheBlob(sha!, content);
 		return content;
 	}
@@ -265,7 +292,7 @@ export class Repository {
 		}
 
 		try {
-			return await git(this.root, ['cat-file', 'blob', `:${rel}`], { readOnly: true });
+			return await this.git(['cat-file', 'blob', `:${rel}`], { readOnly: true });
 		} catch {
 			return Buffer.alloc(0);
 		}
@@ -278,7 +305,7 @@ export class Repository {
 		}
 
 		try {
-			return await git(this.root, ['cat-file', 'blob', `HEAD:${rel}`], { readOnly: true });
+			return await this.git(['cat-file', 'blob', `HEAD:${rel}`], { readOnly: true });
 		} catch {
 			return Buffer.alloc(0);
 		}
@@ -291,10 +318,21 @@ export class Repository {
 		return result;
 	}
 
+	/** Runs an index write made outside this class, in turn with the mutations of this class. */
+	exclusive<T>(fn: () => Promise<T>): Promise<T> {
+		return this.serialize(fn);
+	}
+
+	/** Forgets undo and redo steps, for when the index was rewritten from outside and their entries no longer apply. */
+	resetHistory(): void {
+		this.undoStack.length = 0;
+		this.redoStack.length = 0;
+	}
+
 	private async writeBlob(content: Buffer): Promise<string> {
 		const sha = this.sha1
 			? await writeLooseBlob(this.objectsDir, content)
-			: (await gitText(this.root, ['hash-object', '-w', '--no-filters', '--stdin'], { input: content })).trim();
+			: (await this.gitText(['hash-object', '-w', '--no-filters', '--stdin'], { input: content })).trim();
 		this.cacheBlob(sha, content);
 		return sha;
 	}
@@ -302,11 +340,35 @@ export class Repository {
 	private async writeEntries(entries: IndexEntry[]): Promise<void> {
 		const zero = this.sha1 ? '0'.repeat(40) : '0'.repeat(64);
 		const input = entries.map((e) => (e.mode === '0' ? `0 ${zero}\t${e.path}\0` : `${e.mode} ${e.sha}\t${e.path}\0`)).join('');
-		await git(this.root, ['update-index', '-z', '--index-info'], { input: Buffer.from(input, 'utf8') });
+		await this.git(['update-index', '-z', '--index-info'], { input: Buffer.from(input, 'utf8') });
+		await this.keepIntentToAdd(entries.filter((e) => e.mode === '0' || e.sha === this.emptyBlob).map((e) => e.path));
+	}
+
+	private get emptyBlob(): string {
+		return this.sha1 ? EMPTY_BLOB_SHA1 : EMPTY_BLOB_SHA256;
+	}
+
+	/**
+	 * When status hides untracked files, a new file whose index entry was removed, or holds only empty content,
+	 * goes back to being an intent-to-add entry, so that it stays visible with all of its lines unstaged.
+	 */
+	private async keepIntentToAdd(paths: string[]): Promise<void> {
+		if (this.untrackedFiles !== 'no' || paths.length === 0) {
+			return;
+		}
+		const [entries, head] = await Promise.all([this.readEntries(paths), this.readHeadEntries(paths)]);
+		const targets = entries
+			.filter((e, i) => (e.mode === '0' || e.sha === this.emptyBlob) && (!head || head[i].mode === '0') && existsSync(this.absPath(e.path)))
+			.map((e) => e.path);
+		if (targets.length === 0) {
+			return;
+		}
+		await this.git(['rm', '--cached', '-q', '--ignore-unmatch', '--', ...targets]);
+		await this.git(['add', '--intent-to-add', '--force', '--', ...targets]);
 	}
 
 	private async readEntries(paths: string[]): Promise<IndexEntry[]> {
-		const out = await gitText(this.root, ['ls-files', '-s', '-z', '--', ...paths], { readOnly: true });
+		const out = await this.gitText(['ls-files', '-s', '-z', '--', ...paths], { readOnly: true });
 		const found = new Map<string, IndexEntry>();
 		for (const record of out.split('\0')) {
 			const m = /^(\d+) ([0-9a-f]+) (\d)\t(.*)$/s.exec(record);
@@ -322,7 +384,7 @@ export class Repository {
 		if (!this.head) {
 			return null;
 		}
-		const out = await gitText(this.root, ['ls-tree', '-z', this.head, '--', ...paths], { readOnly: true });
+		const out = await this.gitText(['ls-tree', '-z', this.head, '--', ...paths], { readOnly: true });
 		const found = new Map<string, IndexEntry>();
 		for (const record of out.split('\0')) {
 			const m = /^(\d+) \w+ ([0-9a-f]+)\t(.*)$/s.exec(record);
@@ -346,7 +408,7 @@ export class Repository {
 		const entry = this.status.find((e) => e.path === rel);
 		let addedIntent = false;
 		if (entry?.kind === 'untracked') {
-			await git(this.root, ['add', '--intent-to-add', '--', rel]);
+			await this.git(['add', '--intent-to-add', '--', rel]);
 			addedIntent = true;
 		}
 
@@ -387,7 +449,7 @@ export class Repository {
 				if (isGitlink(diff)) {
 					// Stage the commit the submodule is at, as `git add` would.
 					before.push(...(await this.readEntries([rel])));
-					await git(this.root, ['add', '--', rel]);
+					await this.git(['add', '--', rel]);
 					after.push(...(await this.readEntries([rel])));
 					touched.push(rel);
 					derived.set(rel, null);
@@ -408,7 +470,8 @@ export class Repository {
 				const base = (await this.readBlob(diff.oldSha)).toString('latin1');
 				const content = Buffer.from(applyForward(base, diff.hunks, lines), 'latin1');
 				const sha = await this.writeBlob(content);
-				before.push(addedIntent ? { path: rel, mode: '0', sha: '' } : { path: rel, mode, sha: diff.oldSha! });
+				// An intent-to-add entry has no index content; undoing restores it as absent.
+				before.push(addedIntent || isNullSha(diff.oldSha) ? { path: rel, mode: '0', sha: '' } : { path: rel, mode, sha: diff.oldSha! });
 				after.push({ path: rel, mode, sha });
 				touched.push(rel);
 				const hunks = remainingHunks(diff.hunks, lines, 'forward');
@@ -553,7 +616,7 @@ export class Repository {
 	stageFiles(paths: string[], label = 'Stage files'): Promise<void> {
 		return this.serialize(async () => {
 			const before = await this.readEntries(paths);
-			await git(this.root, ['add', '-A', '--', ...paths]);
+			await this.git(['add', '-A', '--', ...paths]);
 			this.writes++;
 			const after = await this.readEntries(paths);
 			this.pushUndo({ label, before, after });
@@ -574,10 +637,11 @@ export class Repository {
 			const list = [...all];
 			const before = await this.readEntries(list);
 			if (this.head) {
-				await git(this.root, ['reset', '-q', 'HEAD', '--', ...list], { okCodes: [0, 1] });
+				await this.git(['reset', '-q', 'HEAD', '--', ...list], { okCodes: [0, 1] });
 			} else {
-				await git(this.root, ['rm', '--cached', '-r', '-q', '--ignore-unmatch', '--', ...list]);
+				await this.git(['rm', '--cached', '-r', '-q', '--ignore-unmatch', '--', ...list]);
 			}
+			await this.keepIntentToAdd(list);
 			this.writes++;
 			const after = await this.readEntries(list);
 			this.pushUndo({ label, before, after });

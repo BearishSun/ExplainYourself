@@ -14,6 +14,8 @@ export interface GitOptions {
 	okCodes?: number[];
 	/** Read-only commands set this so they never take optional locks (e.g. status refreshing the index). */
 	readOnly?: boolean;
+	/** Extra environment variables, such as GIT_INDEX_FILE. */
+	env?: Record<string, string>;
 }
 
 let gitPath = 'git';
@@ -27,7 +29,7 @@ const LOCK_RETRY_DELAY_MS = 15;
 
 function runOnce(cwd: string, args: string[], options: GitOptions): Promise<{ stdout: Buffer; stderr: string; code: number }> {
 	return new Promise((resolve, reject) => {
-		const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' };
+		const env: NodeJS.ProcessEnv = { ...process.env, ...options.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' };
 		if (options.readOnly) {
 			env.GIT_OPTIONAL_LOCKS = '0';
 		}

@@ -4,7 +4,7 @@ Details of every feature. The [README](../README.md) has the short version.
 
 ## Setup
 
-The status bar entry **Claude** shows the Claude account in use. Click it, or the account icon in the Review view title bar, to install the Claude Code CLI or to sign in with your Claude subscription (`claude auth login --claudeai` runs in a terminal).
+The status bar entry **Claude** shows the Claude account in use, and the Review panel shows it with its profile ("default", or "work" for `~/.claude-work`; see [Where the context comes from](#where-the-context-comes-from)). Click it, or the account icon in the Review view title bar, to install the Claude Code CLI or to sign in with your Claude subscription (`claude auth login --claudeai` runs in a terminal).
 
 On first start the extension asks to enable `diffEditor.codeLens`. VS Code hides CodeLenses in diff editors unless that setting is on, and the **Stage hunk** buttons are CodeLenses.
 
@@ -12,7 +12,7 @@ Diffs open in VS Code's own diff editor, so syntax highlighting, editing, and VS
 
 ## Using the review
 
-1. Open the **ExplainYourself** view in the activity bar. It uses the workspace repository, or **Open Repository…** picks any folder.
+1. Open the **ExplainYourself** view in the activity bar. It uses the workspace repository, or what this workspace reviewed last. **Change…** next to the repository name picks another repository or a Perforce changelist. A window without a folder reopens the repository used last in any window.
 2. **Changes** lists staged files, unstaged files, and untracked files. Click a file to open its diff: index ↔ working tree for unstaged files, HEAD ↔ index for staged files.
 3. Stage while you read:
    - **Stage hunk** CodeLens above each change, or **Unstage hunk** in the HEAD ↔ index diff.
@@ -90,11 +90,32 @@ A selected submodule joins the workspace:
 
 The choice is saved in `.git/explainyourself/settings.json` and recorded in the review, so it carries over to later reviews. **Update review** re-reviews the files of newly selected submodules and drops sections of submodules you deselect.
 
+## Perforce changelists
+
+**ExplainYourself: Open Perforce Changelist…** (also **Change…** in the Review panel, and a button in the **Changes** view title bar) lists the pending changelists of the client workspace that the open folder belongs to. Pick one, or enter a number or `default`. The extension finds the client the way `p4` does (P4CONFIG, P4CLIENT, `p4 set`); `explainYourself.p4Client` overrides it. The changelist reopens with the window.
+
+The review works as for git, with one difference: Perforce has no staging, so marking a change as **reviewed** takes its place. The **Stage** buttons, CodeLenses and `Ctrl+Alt+S` mark hunks, lines, sections and categories as reviewed, and undo works the same way. **Changes** lists the files as **Not reviewed** and **Reviewed**.
+
+How it works: each changelist has a hidden git repository in `~/.explainyourself/p4/<client>/<changelist>`. Its work tree is the client root, so you edit the real workspace files, and nothing is copied into the workspace. Its HEAD holds the revision each text file was opened at (fetched with `p4 print`), and its index holds what you marked as reviewed. Git only looks at the files of the changelist: the repository lists no untracked files, and nothing else finds it, since the workspace has no `.git` folder. Line ending conversion is off, so the diff compares the bytes `p4` writes.
+
+The extension checks the changelist every 30 seconds (`explainYourself.p4RefreshSeconds`), when the window gets focus, on **Refresh**, and before a review is generated:
+
+- files opened in the changelist join the review; reverted or reopened files leave it;
+- after a sync and resolve, a file is compared with its new base revision, and what you marked as reviewed carries over where it merges cleanly; otherwise the file has to be reviewed again, and a warning says so. While a resolve is pending, the file keeps its old base;
+- binary files are listed in the panel but not reviewed;
+- without a connection, for example with the VPN down, the review keeps working with the last state.
+
+The review agent may run read-only `p4` commands (`describe`, `filelog`, `annotate`, `print`, `diff` and others) instead of git commands, with `P4CLIENT` set to the client. The prompt names the changelist and includes its description. Sessions that ran `p4` commands with the changelist number, such as the session that created it, rank first among sessions that wrote as many of its lines.
+
+Picking a changelist removes the data of changelists that are no longer pending, such as submitted ones. `/explain-yourself` works for changelists too: the skill passes `--p4-change <number>`. Needs git 2.25 or later.
+
 ## Where the context comes from
 
-The review is written for a reviewer who has never seen the code. Claude gets the most context from the session that wrote the code. **Generate review** searches recent Claude Code transcripts (`~/.claude/projects`) for the sessions that wrote the uncommitted code, and asks which one to fork (`claude -p --resume <id> --fork-session`), so the reviewer agent inherits the whole conversation. The original session is not modified. A session ranks by how many of the added lines it wrote, not by how often it touched the files, so a session whose edits are long committed ranks last. Edits of the session's subagents count too, and so do lines it wrote outside the repository, such as a draft copied in later or a script that generates the code. The list ends with **New agent**: it starts without a session, receives the matching transcripts, and greps them for intent and requirements. Turn off `explainYourself.askForSession` to skip the question: the best match is forked when it wrote any of the lines, otherwise a new agent starts.
+The review is written for a reviewer who has never seen the code. Claude gets the most context from the session that wrote the code. **Generate review** searches recent Claude Code transcripts (`~/.claude/projects`, or the projects of the repository's profile, see below) for the sessions that wrote the uncommitted code, and asks which one to fork (`claude -p --resume <id> --fork-session`), so the reviewer agent inherits the whole conversation. The original session is not modified. A session ranks by how many of the added lines it wrote, not by how often it touched the files, so a session whose edits are long committed ranks last. Edits of the session's subagents count too, and so do lines it wrote outside the repository, such as a draft copied in later or a script that generates the code. The list ends with **New agent**: it starts without a session, receives the matching transcripts, and greps them for intent and requirements. Turn off `explainYourself.askForSession` to skip the question: the best match is forked when it wrote any of the lines, otherwise a new agent starts.
 
 After the agent returns the review, the extension checks that its sections cover every changed line. If some lines have none, the review is shown right away, and the same agent session continues in the background with only those lines (`coverage.md`, next to the review): it extends a neighbouring section or adds new ones, which then appear in the panel. A one-line bar above the review shows the pass; expand it for the log, or cancel it to keep the review as it is. This happens once; anything still uncovered is listed under **Not covered by the review**.
+
+With several Claude Code profiles, such as a work account in `~/.claude-work`, a repository names its profile in `.claude/profile`: a file containing `work` selects `~/.claude-work`, and in general `<name>` selects `~/.claude-<name>`. Without the file, or when that folder does not exist, the default profile is used (`CLAUDE_CONFIG_DIR`, or `~/.claude`). The extension then searches that profile's transcripts, runs every review agent in it (so a forked session continues under the same account), shows its account and profile name in the status bar and the Review panel, and installs `/explain-yourself` there.
 
 Review agents use Sonnet 5.5 (`claude-sonnet-5-5`) unless `explainYourself.model` says otherwise; choose the model under **▾** next to **Generate review** or **Update review**. Below the buttons, the panel shows the chosen model. The panel shows the model and the cost of the review. Runs that resume or fork a session report the session's whole cost, so for those the extension estimates the run's share from its token counts and shows it with ≈.
 
@@ -106,6 +127,8 @@ Agents run read-only: `Read`, `Grep`, `Glob`, and read-only git commands. The re
 | --- | --- | --- |
 | `explainYourself.model` | `claude-sonnet-5-5` | Model for review generation, updates and explanations, e.g. `opus`. Empty: the Claude Code default. Also under **▾** next to the Generate button. |
 | `explainYourself.claudePath` | (auto) | Path to `claude`. |
+| `explainYourself.p4Path`, `p4Client` | (auto) | Path to `p4`, and the Perforce client workspace when p4's own settings should not decide. |
+| `explainYourself.p4RefreshSeconds` | 30 | How often an open changelist is checked for files that joined or left it. |
 | `explainYourself.sessionSearchDays` | 14 | How far back to search session transcripts. |
 | `explainYourself.askForSession` | on | Before generating a review, choose the session to fork, or a new agent. |
 | `explainYourself.diffAlgorithm` | `histogram` | Diff algorithm for hunks. |

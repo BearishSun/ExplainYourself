@@ -2,9 +2,11 @@ import { existsSync, promises as fs } from 'fs';
 import * as path from 'path';
 import { DiffLine, FileDiff } from './diff';
 import { gitText } from './exec';
+import { P4Shadow } from './p4shadow';
 import { ChangeListener, Repository } from './repository';
 import { reviewDir } from './review';
 import { isStaged, isUnstaged, StatusEntry } from './status';
+import { AgentSetup, agentSetup, P4ChangeInfo } from './vcs';
 
 /** A submodule of the workspace root, at any depth. */
 export interface Submodule {
@@ -101,6 +103,9 @@ function prefixEntry(entry: StatusEntry, prefix: string): StatusEntry {
  * The root repository plus the submodules selected for review, seen as one repository. Paths are relative
  * to the root; each operation goes to the repository that owns the path. A step that touches several
  * repositories undoes as one.
+ *
+ * For a Perforce changelist, the root repository is its shadow repository (see P4Shadow): HEAD holds the base
+ * revisions, the index what has been reviewed, and staging marks changes as reviewed.
  */
 export class Workspace {
 	status: StatusEntry[] = [];
@@ -119,7 +124,9 @@ export class Workspace {
 	private constructor(
 		readonly main: Repository,
 		/** All submodules of the root, selected or not. */
-		readonly submodules: Submodule[]
+		readonly submodules: Submodule[],
+		/** Set when the workspace is a Perforce changelist. */
+		readonly p4?: P4Shadow
 	) {
 		this.mainPart = { prefix: '', repo: main };
 		main.onDidChange((paths) => this.onPartChange('', paths));
@@ -129,6 +136,62 @@ export class Workspace {
 	static async open(dir: string): Promise<Workspace> {
 		const main = await Repository.open(dir);
 		return new Workspace(main, await listSubmodules(main.root));
+	}
+
+	/**
+	 * Opens the shadow repository of a Perforce changelist and syncs it with the changelist. When Perforce cannot
+	 * be reached, a changelist synced before opens as it was then.
+	 */
+	static async openP4(shadow: P4Shadow): Promise<{ workspace: Workspace; warnings: string[] }> {
+		let warnings: string[];
+		try {
+			warnings = (await shadow.sync()).warnings;
+		} catch (e) {
+			if (!shadow.synced) {
+				throw e;
+			}
+			warnings = [`Showing the changelist as last synced: ${e instanceof Error ? e.message : String(e)}`];
+		}
+		const main = await Repository.open(shadow.root, { gitDir: shadow.gitDir, untrackedFiles: 'no' });
+		return { workspace: new Workspace(main, [], shadow), warnings };
+	}
+
+	get vcs(): 'git' | 'p4' {
+		return this.p4 ? 'p4' : 'git';
+	}
+
+	get p4Info(): P4ChangeInfo | undefined {
+		return this.p4 && { change: this.p4.change, client: this.p4.client, description: this.p4.description, binaryFiles: this.p4.binaryFiles };
+	}
+
+	/** How review agents run for this workspace. */
+	get agent(): AgentSetup {
+		return agentSetup(this.root, this.p4);
+	}
+
+	/**
+	 * Brings a Perforce workspace in line with its changelist, refreshing when anything changed. Returns the
+	 * sync warnings. Nothing to do for git.
+	 */
+	async sync(): Promise<string[]> {
+		if (!this.p4) {
+			return [];
+		}
+		const result = await this.p4.sync((fn) => this.main.exclusive(fn));
+		if (result.indexChanged) {
+			this.resetHistory();
+		}
+		if (result.headChanged || result.indexChanged) {
+			await this.refresh();
+		}
+		return result.warnings;
+	}
+
+	/** Forgets all undo and redo steps. */
+	resetHistory(): void {
+		this.undoStack = [];
+		this.redoStack = [];
+		this.parts().forEach((p) => p.repo.resetHistory());
 	}
 
 	get root(): string {

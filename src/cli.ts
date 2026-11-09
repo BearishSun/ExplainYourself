@@ -2,8 +2,10 @@
  * Command line entry used by the /explain-yourself Claude Code skill, so that the session that wrote the code
  * can produce the review itself.
  *
- *   node cli.js prepare [--repo <dir>]   Writes the annotated diff and prints the review instructions.
- *   node cli.js submit  [--repo <dir>]   Validates the drafted review and loads it into the extension.
+ *   node cli.js prepare [--repo <dir>] [--p4-change <cl>]   Writes the annotated diff and prints the review instructions.
+ *   node cli.js submit  [--repo <dir>] [--p4-change <cl>]   Validates the drafted review and loads it into the extension.
+ *
+ * --p4-change reviews a pending Perforce changelist of the client that <dir> belongs to.
  */
 import { promises as fs } from 'fs';
 import * as path from 'path';
@@ -11,6 +13,7 @@ import { buildChangeSet } from './core/changes';
 import { finishReview } from './core/generate';
 import { loadGuidance } from './core/guidance';
 import { migrateRepositoryData } from './core/legacy';
+import { P4Shadow } from './core/p4shadow';
 import { buildPrompt } from './core/prompt';
 import { loadReview, reviewDir } from './core/review';
 import { loadSubmoduleSelection, Workspace } from './core/workspace';
@@ -24,12 +27,23 @@ function quote(s: string): string {
 	return `"${s}"`;
 }
 
-async function main(): Promise<number> {
-	const command = process.argv[2];
-	const repo = await Workspace.open(path.resolve(arg('--repo') ?? process.cwd()));
+async function openWorkspace(dir: string, change: string | undefined): Promise<Workspace> {
+	if (change) {
+		const { workspace, warnings } = await Workspace.openP4(await P4Shadow.open({ conn: { cwd: dir }, change }));
+		warnings.forEach((w) => console.log(`warning: ${w}`));
+		return workspace;
+	}
+	const repo = await Workspace.open(dir);
 	await migrateRepositoryData(repo.gitDir);
 	// The same submodules as the extension reviews.
 	await repo.setSubmodules((await loadSubmoduleSelection(repo.gitDir)) ?? (await loadReview(repo.gitDir))?.submodules ?? []);
+	return repo;
+}
+
+async function main(): Promise<number> {
+	const command = process.argv[2];
+	const change = arg('--p4-change');
+	const repo = await openWorkspace(path.resolve(arg('--repo') ?? process.cwd()), change);
 	const draft = path.join(reviewDir(repo.gitDir), 'review.draft.json');
 
 	if (command === 'prepare') {
@@ -38,7 +52,7 @@ async function main(): Promise<number> {
 			console.log('There are no changes to review.');
 			return 1;
 		}
-		const submit = `node ${quote(__filename)} submit --repo ${quote(repo.root)}`;
+		const submit = `node ${quote(__filename)} submit --repo ${quote(repo.root)}${change ? ` --p4-change ${change}` : ''}`;
 		const guidance = await loadGuidance(repo.root, changes.files.map((f) => f.path));
 		console.log(buildPrompt(repo.root, changes, { kind: 'skill', outputFile: draft, submitCommand: submit }, guidance));
 		return 0;
@@ -54,7 +68,7 @@ async function main(): Promise<number> {
 		return 0;
 	}
 
-	console.log('Usage: node cli.js prepare|submit [--repo <dir>]');
+	console.log('Usage: node cli.js prepare|submit [--repo <dir>] [--p4-change <changelist>]');
 	return 2;
 }
 

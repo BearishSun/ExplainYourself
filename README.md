@@ -10,6 +10,7 @@ An AI-assisted code review helper tool for VS Code. Before you commit, Claude ex
 - **Fast staging with undo.** Stage a section, a category, a hunk or selected lines with one click or `Ctrl+Alt+S`. `Ctrl+Alt+Z` undoes any of them.
 - **Nothing slips through.** A progress grid shows what is reviewed and staged. The agent is asked to cover any changed lines its review missed, and changes still without a section are listed separately.
 - **Context from the session that wrote the code.** Pick the Claude Code session that made the changes, ranked by how much of the uncommitted code it wrote, and the review agent continues from a fork of it, so it knows why the code changed.
+- **Perforce too.** Review a pending changelist the same way: marking a change as reviewed takes the place of staging it.
 
 ## Requirements
 
@@ -23,6 +24,8 @@ An AI-assisted code review helper tool for VS Code. Before you commit, Claude ex
 3. Open a category, then click a section to see its code in the diff.
 4. Stage what you accept: **Stage** on a section, **Stage all** on a category, the **Stage hunk** buttons in the diff, or `Ctrl+Alt+S` for the selected lines.
 5. After you edit the code, **Update review** re-reviews only the sections your edits touch, and any new code.
+
+For a Perforce workspace, click **Open Perforce Changelist…** in the panel (or **Change…** next to the repository name) and pick a pending changelist. Everything works as above; **Reviewed** replaces **Stage**.
 
 | Key | Action |
 | --- | --- |

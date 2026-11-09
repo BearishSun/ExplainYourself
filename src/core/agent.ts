@@ -20,6 +20,12 @@ export interface AgentOptions {
 	fork?: boolean;
 	/** Structured output schema. Defaults to the full review schema. */
 	schema?: object;
+	/** Claude Code config dir to run in; a resumed session must be in this profile. Defaults to the default profile. */
+	configDir?: string;
+	/** Bash commands the agent may run, in the `--allowedTools` form. Defaults to read-only git commands. */
+	shellTools?: string[];
+	/** Extra environment variables for the agent process. */
+	env?: Record<string, string>;
 	onProgress?: (p: AgentProgress) => void;
 }
 
@@ -37,7 +43,19 @@ export interface AgentRun {
 	cancel(): void;
 }
 
-const READ_ONLY_TOOLS = ['Read', 'Grep', 'Glob', 'Bash(git diff:*)', 'Bash(git show:*)', 'Bash(git log:*)', 'Bash(git blame:*)', 'Bash(git status:*)'];
+const READ_ONLY_TOOLS = ['Read', 'Grep', 'Glob'];
+export const GIT_SHELL_TOOLS = ['Bash(git diff:*)', 'Bash(git show:*)', 'Bash(git log:*)', 'Bash(git blame:*)', 'Bash(git status:*)'];
+export const P4_SHELL_TOOLS = [
+	'Bash(p4 describe:*)',
+	'Bash(p4 filelog:*)',
+	'Bash(p4 annotate:*)',
+	'Bash(p4 print:*)',
+	'Bash(p4 changes:*)',
+	'Bash(p4 fstat:*)',
+	'Bash(p4 opened:*)',
+	'Bash(p4 diff:*)',
+	'Bash(p4 diff2:*)'
+];
 
 function describeTool(name: string, input: Record<string, unknown>): string {
 	const target = input.file_path ?? input.path ?? input.pattern ?? input.command ?? '';
@@ -99,12 +117,12 @@ export function runAgent(options: AgentOptions): AgentRun {
 		'--permission-mode',
 		'dontAsk',
 		'--allowedTools',
-		READ_ONLY_TOOLS.join(','),
+		[...READ_ONLY_TOOLS, ...(options.shellTools ?? GIT_SHELL_TOOLS)].join(','),
 		'--disallowedTools',
 		'Edit,Write,NotebookEdit',
 		'--add-dir',
 		options.repoRoot,
-		claudeProjectsDir()
+		claudeProjectsDir(options.configDir)
 	];
 	if (options.model) {
 		args.push('--model', options.model);
@@ -125,7 +143,11 @@ export function runAgent(options: AgentOptions): AgentRun {
 
 	const result = new Promise<AgentResult>((resolve, reject) => {
 		const useShell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(options.claudePath);
-		child = spawn(options.claudePath, args, { cwd: options.cwd, windowsHide: true, shell: useShell, env: { ...process.env } });
+		const env: NodeJS.ProcessEnv = { ...process.env, ...options.env };
+		if (options.configDir) {
+			env.CLAUDE_CONFIG_DIR = options.configDir;
+		}
+		child = spawn(options.claudePath, args, { cwd: options.cwd, windowsHide: true, shell: useShell, env });
 
 		let buffer = '';
 		let stderr = '';

@@ -2,7 +2,6 @@ import { existsSync, writeFileSync } from 'fs';
 import * as path from 'path';
 import { AgentProgress, AgentRun, runAgent } from './agent';
 import { addedLines, buildChangeSet, ChangeSet } from './changes';
-import { git } from './exec';
 import { snapSections } from './coverage';
 import { buildCoveragePrompt, buildPrompt, buildUpdatePrompt, UpdatedFile, UpdateMode } from './prompt';
 import { coverageGaps, renderCoverage } from './repair';
@@ -10,6 +9,7 @@ import { computeFingerprints, countFileLines, saveSnapshots, loadReview, mergeUp
 import { loadGuidance } from './guidance';
 import { needsAgent, planUpdate, renderUpdate, UpdatePlan } from './update';
 import { findSessions, SessionCandidate } from './sessions';
+import { vcsTerms } from './vcs';
 import { Workspace } from './workspace';
 
 /** Keeps the last prompt sent to Claude next to the review, so the user can read it. */
@@ -115,7 +115,7 @@ export async function reviewDelta(repo: Workspace, review: Review, changes: Chan
 			continue;
 		}
 		try {
-			const out = await git(part.root, ['diff', '--name-only', '-z', '--no-renames', before, part.head], { readOnly: true });
+			const out = await part.git(['diff', '--name-only', '-z', '--no-renames', before, part.head], { readOnly: true });
 			out.toString('utf8').split('\0').filter(Boolean).forEach((f) => headChanged.add(prefix + f));
 		} catch {
 			if (!prefix) {
@@ -161,7 +161,10 @@ export async function generateReview(repo: Workspace, options: GenerateOptions):
 		session = options.source.session;
 	} else {
 		options.onProgress({ kind: 'status', message: 'Searching recent Claude sessions…' });
-		candidates = await findSessions(repo.root, changes.files.map((f) => f.path), options.sessionMaxAgeDays, addedLines(changes));
+		candidates = await findSessions(repo.root, changes.files.map((f) => f.path), options.sessionMaxAgeDays, addedLines(changes), {
+			configDir: repo.agent.configDir,
+			change: changes.p4?.change
+		});
 		// Only sessions that can be resumed, from their original directory, can be forked.
 		const forkable = candidates.filter((c) => c.cwd && existsSync(c.cwd));
 		if (options.source.kind !== 'fresh' && options.chooseSession && forkable.length > 0) {
@@ -192,6 +195,7 @@ export async function generateReview(repo: Workspace, options: GenerateOptions):
 		model: options.model,
 		resumeSessionId: session?.sessionId,
 		fork: true,
+		...repo.agent,
 		onProgress: options.onProgress
 	});
 	options.onStart?.(run);
@@ -243,10 +247,11 @@ export async function repairCoverage(repo: Workspace, changes: ChangeSet, parsed
 			claudePath: options.claudePath,
 			cwd: source.reviewCwd,
 			repoRoot: repo.root,
-			prompt: buildCoveragePrompt(coverageFile),
+			prompt: buildCoveragePrompt(coverageFile, vcsTerms(changes.p4)),
 			model: options.model,
 			resumeSessionId: source.reviewSessionId,
 			schema: UPDATE_SCHEMA,
+			...repo.agent,
 			onProgress: options.onProgress
 		});
 		options.onStart?.(agent);
@@ -316,6 +321,7 @@ async function updateReview(repo: Workspace, changes: ChangeSet, previous: Revie
 			model: options.model,
 			resumeSessionId: resume ? previous.source.reviewSessionId : undefined,
 			schema: UPDATE_SCHEMA,
+			...repo.agent,
 			onProgress: options.onProgress
 		});
 		options.onStart?.(agent);

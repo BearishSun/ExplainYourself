@@ -32,6 +32,8 @@
     "claude",
     "ai",
     "git",
+    "perforce",
+    "p4",
     "staging",
     "diff",
     "stage lines",
@@ -84,7 +86,7 @@
     "viewsWelcome": [
       {
         "view": "explainYourself.changes",
-        "contents": "No Git repository is open.\n[Open Repository…](command:explainYourself.openRepository)",
+        "contents": "No Git repository or Perforce changelist is open.\n[Open Repository…](command:explainYourself.openRepository)\n[Open Perforce Changelist…](command:explainYourself.openP4Changelist)",
         "when": "!explainYourself.hasRepository"
       }
     ],
@@ -94,6 +96,17 @@
         "title": "Open Repository…",
         "category": "ExplainYourself",
         "icon": "$(folder-opened)"
+      },
+      {
+        "command": "explainYourself.openP4Changelist",
+        "title": "Open Perforce Changelist…",
+        "category": "ExplainYourself",
+        "icon": "$(git-pull-request)"
+      },
+      {
+        "command": "explainYourself.switchSource",
+        "title": "Open Repository or Perforce Changelist…",
+        "category": "ExplainYourself"
       },
       {
         "command": "explainYourself.refresh",
@@ -217,6 +230,11 @@
       {
         "command": "explainYourself.stageSectionLabel",
         "title": "Stage",
+        "category": "ExplainYourself"
+      },
+      {
+        "command": "explainYourself.markSectionReviewed",
+        "title": "Reviewed",
         "category": "ExplainYourself"
       },
       {
@@ -377,6 +395,10 @@
           "when": "false"
         },
         {
+          "command": "explainYourself.markSectionReviewed",
+          "when": "false"
+        },
+        {
           "command": "explainYourself.revealSection",
           "when": "false"
         },
@@ -417,6 +439,11 @@
           "command": "explainYourself.openRepository",
           "when": "view == explainYourself.changes",
           "group": "navigation@4"
+        },
+        {
+          "command": "explainYourself.openP4Changelist",
+          "when": "view == explainYourself.changes",
+          "group": "navigation@5"
         },
         {
           "command": "explainYourself.undo",
@@ -523,7 +550,12 @@
         },
         {
           "command": "explainYourself.stageSectionLabel",
-          "when": "commentController == explainYourself && commentThread != explainYourselfNote",
+          "when": "commentController == explainYourself && commentThread != explainYourselfNote && explainYourself.vcs != p4",
+          "group": "inline@2"
+        },
+        {
+          "command": "explainYourself.markSectionReviewed",
+          "when": "commentController == explainYourself && commentThread != explainYourselfNote && explainYourself.vcs == p4",
           "group": "inline@2"
         }
       ]
@@ -588,6 +620,22 @@
           "type": "string",
           "default": "",
           "description": "Path to the git executable. Empty: use git from PATH."
+        },
+        "explainYourself.p4Path": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the p4 executable. Empty: use p4 from PATH."
+        },
+        "explainYourself.p4Client": {
+          "type": "string",
+          "default": "",
+          "description": "Perforce client workspace for reviewing changelists. Empty: p4's own settings (P4CLIENT, P4CONFIG, p4 set) decide."
+        },
+        "explainYourself.p4RefreshSeconds": {
+          "type": "number",
+          "default": 30,
+          "minimum": 5,
+          "description": "How often an open Perforce changelist is checked for files that joined or left it, or whose base revision changed."
         },
         "explainYourself.model": {
           "type": "string",

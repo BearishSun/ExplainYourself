@@ -15,10 +15,16 @@ pkg.contributes = {
 		]
 	},
 	viewsWelcome: [
-		{ view: 'explainYourself.changes', contents: 'No Git repository is open.\n[Open Repository…](command:explainYourself.openRepository)', when: '!explainYourself.hasRepository' }
+		{
+			view: 'explainYourself.changes',
+			contents: 'No Git repository or Perforce changelist is open.\n[Open Repository…](command:explainYourself.openRepository)\n[Open Perforce Changelist…](command:explainYourself.openP4Changelist)',
+			when: '!explainYourself.hasRepository'
+		}
 	],
 	commands: [
 		cmd('explainYourself.openRepository', 'Open Repository…', 'folder-opened'),
+		cmd('explainYourself.openP4Changelist', 'Open Perforce Changelist…', 'git-pull-request'),
+		cmd('explainYourself.switchSource', 'Open Repository or Perforce Changelist…'),
 		cmd('explainYourself.refresh', 'Refresh', 'refresh'),
 		cmd('explainYourself.stageFile', 'Stage File', 'add'),
 		cmd('explainYourself.unstageFile', 'Unstage File', 'remove'),
@@ -42,6 +48,8 @@ pkg.contributes = {
 		cmd('explainYourself.stageSection', 'Stage Section', 'check'),
 		// The same command without an icon: comment title bars then show its name, a larger target than an icon.
 		cmd('explainYourself.stageSectionLabel', 'Stage'),
+		// Its twin for Perforce changelists, where staging marks changes as reviewed.
+		cmd('explainYourself.markSectionReviewed', 'Reviewed'),
 		cmd('explainYourself.revealSection', 'Show in Review Panel', 'list-tree'),
 		cmd('explainYourself.explainSection', 'Elaborate'),
 		cmd('explainYourself.toggleInline', 'Toggle Inline / Side-by-Side Diff', 'split-horizontal'),
@@ -62,7 +70,7 @@ pkg.contributes = {
 		cmd('explainYourself.setModel', 'Set Review Model')
 	],
 	menus: {
-		commandPalette: ['generateFromSession', 'generateFresh', 'useInSession', 'compareSection', 'openSection','openDiff', 'openDiffAt', 'stageHunk', 'unstageHunk', 'stageCategory', 'setToggle', 'setModel', 'stageSection', 'stageSectionLabel', 'revealSection', 'explainSection', 'stageFile', 'unstageFile', 'setSubmodules'].map(
+		commandPalette: ['generateFromSession', 'generateFresh', 'useInSession', 'compareSection', 'openSection','openDiff', 'openDiffAt', 'stageHunk', 'unstageHunk', 'stageCategory', 'setToggle', 'setModel', 'stageSection', 'stageSectionLabel', 'markSectionReviewed', 'revealSection', 'explainSection', 'stageFile', 'unstageFile', 'setSubmodules'].map(
 			(c) => ({ command: `explainYourself.${c}`, when: 'false' })
 		),
 		'view/title': [
@@ -70,6 +78,7 @@ pkg.contributes = {
 			{ command: 'explainYourself.redo', when: 'view == explainYourself.changes', group: 'navigation@2' },
 			{ command: 'explainYourself.refresh', when: 'view == explainYourself.changes', group: 'navigation@3' },
 			{ command: 'explainYourself.openRepository', when: 'view == explainYourself.changes', group: 'navigation@4' },
+			{ command: 'explainYourself.openP4Changelist', when: 'view == explainYourself.changes', group: 'navigation@5' },
 			{ command: 'explainYourself.undo', when: 'view == explainYourself.review', group: 'navigation@1' },
 			{ command: 'explainYourself.redo', when: 'view == explainYourself.review', group: 'navigation@2' },
 			{ command: 'explainYourself.toggleInline', when: 'view == explainYourself.review', group: 'navigation@3' },
@@ -98,7 +107,8 @@ pkg.contributes = {
 		// Text buttons only, and only these two: Stage stays rightmost, at the same place in every comment.
 		'comments/commentThread/title': [
 			{ command: 'explainYourself.explainSection', when: 'commentController == explainYourself && commentThread != explainYourselfNote', group: 'inline@1' },
-			{ command: 'explainYourself.stageSectionLabel', when: 'commentController == explainYourself && commentThread != explainYourselfNote', group: 'inline@2' }
+			{ command: 'explainYourself.stageSectionLabel', when: 'commentController == explainYourself && commentThread != explainYourselfNote && explainYourself.vcs != p4', group: 'inline@2' },
+			{ command: 'explainYourself.markSectionReviewed', when: 'commentController == explainYourself && commentThread != explainYourselfNote && explainYourself.vcs == p4', group: 'inline@2' }
 		]
 	},
 	keybindings: [
@@ -124,6 +134,14 @@ pkg.contributes = {
 		properties: {
 			'explainYourself.claudePath': { type: 'string', default: '', description: 'Path to the claude executable. Empty: search PATH and the default install locations.' },
 			'explainYourself.gitPath': { type: 'string', default: '', description: 'Path to the git executable. Empty: use git from PATH.' },
+			'explainYourself.p4Path': { type: 'string', default: '', description: 'Path to the p4 executable. Empty: use p4 from PATH.' },
+			'explainYourself.p4Client': { type: 'string', default: '', description: "Perforce client workspace for reviewing changelists. Empty: p4's own settings (P4CLIENT, P4CONFIG, p4 set) decide." },
+			'explainYourself.p4RefreshSeconds': {
+				type: 'number',
+				default: 30,
+				minimum: 5,
+				description: 'How often an open Perforce changelist is checked for files that joined or left it, or whose base revision changed.'
+			},
 			'explainYourself.model': { type: 'string', default: 'claude-sonnet-5-5', description: 'Model for review generation and updates, for example "claude-sonnet-5-5", "sonnet" or "opus". Empty: the Claude Code default.' },
 			'explainYourself.sessionSearchDays': { type: 'number', default: 14, description: 'How many days of Claude Code session transcripts to search for the session that wrote the changes.' },
 			'explainYourself.askForSession': { type: 'boolean', default: true, description: 'Before generating a review, choose which Claude session to fork, or a new agent. The sessions that wrote the most of the uncommitted lines come first. When off, that session is forked without asking, or a new agent starts when no session wrote any of them.' },

@@ -1,4 +1,4 @@
-import { createReadStream, promises as fs } from 'fs';
+import { createReadStream, existsSync, readFileSync, promises as fs } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { createInterface } from 'readline';
@@ -17,6 +17,8 @@ export interface SessionCandidate {
 	writtenLines: number;
 	/** When the session last edited a changed file. */
 	lastEdit: Date | null;
+	/** Whether the session ran p4 commands naming the changelist under review. */
+	mentionsChange: boolean;
 }
 
 /** Lines added by the change set, per repo-relative file, in the form `addedLineKey` gives. */
@@ -43,8 +45,31 @@ export function claudeConfigDir(): string {
 	return process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
 }
 
-export function claudeProjectsDir(): string {
-	return path.join(claudeConfigDir(), 'projects');
+/**
+ * Claude Code config dir of a repository. `<root>/.claude/profile` can name a profile, kept in
+ * `~/.claude-<name>`; without the file, or when that folder does not exist, the default config dir.
+ */
+export function claudeConfigDirFor(root: string): string {
+	try {
+		const name = readFileSync(path.join(root, '.claude', 'profile'), 'utf8').trim();
+		const dir = path.join(os.homedir(), `.claude-${name}`);
+		if (/^[\w.-]+$/.test(name) && existsSync(dir)) {
+			return dir;
+		}
+	} catch {
+		// No profile file.
+	}
+	return claudeConfigDir();
+}
+
+/** Display name of a Claude Code config dir: "default" for `~/.claude`, `<name>` for `~/.claude-<name>`, else the path. */
+export function claudeProfileName(configDir: string): string {
+	const name = path.basename(configDir);
+	return name === '.claude' ? 'default' : /^\.claude-[\w.-]+$/.test(name) ? name.slice('.claude-'.length) : configDir;
+}
+
+export function claudeProjectsDir(configDir = claudeConfigDir()): string {
+	return path.join(configDir, 'projects');
 }
 
 /** Name of the sessions the review agent runs in. */
@@ -55,6 +80,8 @@ export const REVIEW_PROMPT_START = 'You are preparing a guided code review.';
 const FILE_PATH = /"(?:file_path|notebook_path)":"((?:[^"\\]|\\.)*)"/g;
 const EDIT_TOOLS = /"name":"(?:Edit|Write|MultiEdit|NotebookEdit)"/;
 const EDIT_TOOL_NAMES = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+const SHELL_TOOLS = /"name":"(?:Bash|PowerShell)"/;
+const SHELL_TOOL_NAMES = new Set(['Bash', 'PowerShell']);
 
 function normalize(p: string): string {
 	const resolved = path.resolve(p);
@@ -95,24 +122,26 @@ class EditLog {
 	readonly editedFiles: Record<string, number> = {};
 	readonly written = new Set<string>();
 	lastEdit: Date | null = null;
+	mentionsChange = false;
 
 	constructor(
 		private readonly resolve: FileResolver,
 		private readonly added: AddedLines,
-		private readonly distinctive: DistinctiveLines
+		private readonly distinctive: DistinctiveLines,
+		private readonly change: RegExp | null
 	) {}
 
 	/**
-	 * Records the edits of one transcript line, when it is an assistant message with edit or Bash tool calls.
+	 * Records the edits of one transcript line, when it is an assistant message with edit or shell tool calls.
 	 * Edits of changed files count the added lines they write. Edits of other files, such as a script that
-	 * generates code or a draft copied in later, and Bash commands count the distinctive added lines they hold.
+	 * generates code or a draft copied in later, and shell commands count the distinctive added lines they hold.
 	 */
 	record(line: string): void {
 		// Only assistant tool calls; other events repeat the same input.
 		if (!line.startsWith('{"parentUuid"') && !line.includes('"type":"assistant"')) {
 			return;
 		}
-		if (!line.includes('"type":"tool_use"') || !(EDIT_TOOLS.test(line) || line.includes('"name":"Bash"'))) {
+		if (!line.includes('"type":"tool_use"') || !(EDIT_TOOLS.test(line) || SHELL_TOOLS.test(line))) {
 			return;
 		}
 		let event: { timestamp?: string; message?: { content?: unknown } };
@@ -128,8 +157,12 @@ class EditLog {
 				continue;
 			}
 			const input = block.input as Record<string, unknown>;
-			if (block.name === 'Bash') {
-				this.matchAnywhere(typeof input.command === 'string' ? input.command : '', at);
+			if (SHELL_TOOL_NAMES.has(String(block.name))) {
+				const command = typeof input.command === 'string' ? input.command : '';
+				if (this.change && /\bp4\b/.test(command) && this.change.test(command)) {
+					this.mentionsChange = true;
+				}
+				this.matchAnywhere(command, at);
 				continue;
 			}
 			if (!EDIT_TOOL_NAMES.has(String(block.name))) {
@@ -229,9 +262,10 @@ async function scanTranscript(
 	file: string,
 	resolve: FileResolver,
 	added: AddedLines,
-	distinctive: DistinctiveLines
+	distinctive: DistinctiveLines,
+	change: RegExp | null
 ): Promise<Omit<SessionCandidate, 'lastActive' | 'transcript'> | null> {
-	const edits = new EditLog(resolve, added, distinctive);
+	const edits = new EditLog(resolve, added, distinctive, change);
 	let cwd: string | null = null;
 	let title = '';
 	let customTitle = '';
@@ -288,17 +322,33 @@ async function scanTranscript(
 		title: customTitle || title,
 		editedFiles: edits.editedFiles,
 		writtenLines: edits.written.size,
-		lastEdit: edits.lastEdit
+		lastEdit: edits.lastEdit,
+		mentionsChange: edits.mentionsChange
 	};
+}
+
+export interface FindSessionsOptions {
+	/** Claude Code config dir to search. Defaults to the repository's profile. */
+	configDir?: string;
+	/** Perforce changelist under review; sessions that ran p4 commands naming it rank first among equals. */
+	change?: string;
 }
 
 /**
  * Finds recent Claude Code sessions that edited files in the change set, leaving out review sessions.
- * Sessions are ranked by how many of the `added` lines they wrote, then by their last edit. A session that
- * edited the files long ago, in code since committed, wrote none of them.
+ * Sessions are ranked by how many of the `added` lines they wrote, then by whether they worked on the
+ * changelist, then by their last edit. A session that edited the files long ago, in code since committed,
+ * wrote none of them.
  */
-export async function findSessions(root: string, changedFiles: string[], maxAgeDays: number, added: AddedLines = new Map()): Promise<SessionCandidate[]> {
-	const projects = claudeProjectsDir();
+export async function findSessions(
+	root: string,
+	changedFiles: string[],
+	maxAgeDays: number,
+	added: AddedLines = new Map(),
+	options: FindSessionsOptions = {}
+): Promise<SessionCandidate[]> {
+	const projects = claudeProjectsDir(options.configDir ?? claudeConfigDirFor(root));
+	const change = options.change && /^\d+$/.test(options.change) ? new RegExp(`(?<![\\w-])${options.change}(?!\\w)`) : null;
 	const cutoff = Date.now() - maxAgeDays * 24 * 3600 * 1000;
 	const resolve = fileResolver(root, changedFiles);
 	const distinctive = new Map<string, string>();
@@ -343,7 +393,7 @@ export async function findSessions(root: string, changedFiles: string[], maxAgeD
 	const worker = async () => {
 		while (next < transcripts.length) {
 			const t = transcripts[next++];
-			const r = await scanTranscript(t.file, resolve, added, distinctive).catch(() => null);
+			const r = await scanTranscript(t.file, resolve, added, distinctive, change).catch(() => null);
 			results.push(r ? { ...r, transcript: t.file, lastActive: t.mtime } : null);
 		}
 	};
@@ -351,5 +401,10 @@ export async function findSessions(root: string, changedFiles: string[], maxAgeD
 
 	return results
 		.filter((r): r is SessionCandidate => r !== null)
-		.sort((a, b) => b.writtenLines - a.writtenLines || (b.lastEdit ?? b.lastActive).getTime() - (a.lastEdit ?? a.lastActive).getTime());
+		.sort(
+			(a, b) =>
+				b.writtenLines - a.writtenLines ||
+				Number(b.mentionsChange) - Number(a.mentionsChange) ||
+				(b.lastEdit ?? b.lastActive).getTime() - (a.lastEdit ?? a.lastActive).getTime()
+		);
 }

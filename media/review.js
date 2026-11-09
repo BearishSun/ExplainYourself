@@ -85,6 +85,13 @@
 		return m ? `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? `.${m[3]}` : ''}` : id;
 	}
 
+	/** Labels for staging; for a Perforce changelist, staging marks changes as reviewed. */
+	function words() {
+		return state?.repo?.p4
+			? { stage: 'Reviewed', stageAll: 'All reviewed', staged: 'reviewed', pending: 'Not reviewed yet', stages: 'Marking the section as reviewed marks them too.', stageTitle: 'Mark every change inside this section as reviewed', stageAllTitle: 'Mark every change in this category as reviewed', stageUncoveredTitle: 'Mark every change that no section covers as reviewed', direct: 'mark hunks as reviewed' }
+			: { stage: 'Stage', stageAll: 'Stage all', staged: 'staged', pending: 'Not staged yet', stages: 'Staging the section stages them too.', stageTitle: 'Stage every change inside this section', stageAllTitle: 'Stage every change in this category', stageUncoveredTitle: 'Stage every change that no section covers', direct: 'stage hunks' };
+	}
+
 	function el(html) {
 		const t = document.createElement('template');
 		t.innerHTML = html.trim();
@@ -108,7 +115,7 @@
 		const parts = [];
 
 		if (!s.repo) {
-			parts.push(`<p>No Git repository is open.</p><button data-cmd="explainYourself.openRepository">Open Repository…</button>`);
+			parts.push(`<p>No Git repository or Perforce changelist is open.</p><button data-cmd="explainYourself.openRepository">Open Repository…</button> <button class="secondary" data-cmd="explainYourself.openP4Changelist">Open Perforce Changelist…</button>`);
 			root.innerHTML = parts.join('');
 			strip.hidden = true;
 			bind();
@@ -116,14 +123,18 @@
 		}
 
 		const acc = s.account;
+		const profile = acc.profile ? `<span title="Claude profile folder: ${esc(acc.configDir)}">${esc(acc.profile)} profile</span>` : '';
+		const who = acc.email ?? (acc.plan ? `${acc.plan.charAt(0).toUpperCase()}${acc.plan.slice(1)} plan` : 'signed in');
 		const accountLine = !acc.installed
 			? `<span class="warn">Claude Code CLI not found.</span> <a data-cmd="explainYourself.account">Install / configure</a>`
 			: !acc.loggedIn
-				? `<span class="warn">Not signed in to Claude.</span> <a data-cmd="explainYourself.signIn">Sign in</a>`
-				: `Claude: ${esc(acc.email ?? 'signed in')} <a data-cmd="explainYourself.account">Account</a>`;
+				? `<span class="warn">Not signed in to Claude${profile ? ` (${profile})` : ''}.</span> <a data-cmd="explainYourself.signIn">Sign in</a>`
+				: `Claude: ${esc(who)}${profile ? ` · ${profile}` : ''} <a data-cmd="explainYourself.account">Account</a>`;
 
 		const running = s.generation?.running;
 		const r = s.review;
+		const w = words();
+		const p4 = s.repo.p4;
 
 		// Sticky progress strip: a grid of squares, one per reviewable section. layoutSquares() fills it.
 		strip.hidden = !(r && r.total > 0);
@@ -158,8 +169,14 @@
 			</div>`
 			: `<div class="muted small sub-summary">${esc(model ? modelName(model) : 'Claude Code default model')}${chosen.length ? ` · includes ${chosen.map((m) => esc(m.path)).join(', ')}` : ''}</div>`;
 
+		const repoLine = p4
+			? `<div class="repo" title="${esc(s.repo.root)}"><b>${p4.change === 'default' ? 'Default changelist' : `CL ${esc(p4.change)}`}</b> <span class="muted">· ${esc(p4.client)}</span> <a data-cmd="explainYourself.openP4Changelist" title="Review another changelist">Change…</a></div>
+				${p4.description ? `<div class="muted small">${esc(p4.description)}</div>` : ''}
+				${p4.warnings.map((m) => `<div class="warn small">${esc(m)}</div>`).join('')}
+				${p4.binaryFiles.length ? `<details class="small"><summary class="muted">${p4.binaryFiles.length} binary file(s), not reviewed</summary>${p4.binaryFiles.map((f) => `<div class="stale-file">${esc(f)}</div>`).join('')}</details>` : ''}`
+			: `<div class="repo" title="${esc(s.repo.root)}"><b>${esc(s.repo.name)}</b> ${s.repo.branch ? `<span class="muted">on ${esc(s.repo.branch)}</span>` : ''} <a data-cmd="explainYourself.switchSource" title="Review another repository or a Perforce changelist">Change…</a></div>`;
 		parts.push(`<div class="header">
-			<div class="repo" title="${esc(s.repo.root)}"><b>${esc(s.repo.name)}</b> ${s.repo.branch ? `<span class="muted">on ${esc(s.repo.branch)}</span>` : ''}</div>
+			${repoLine}
 			<div class="account muted">${accountLine}</div>
 			<div class="buttons">
 				${
@@ -190,7 +207,7 @@
 		}
 
 		if (!r) {
-			parts.push(`<p class="muted">No review yet. ${s.repo.changes} changed file(s). Generate a review to group the changes into categories with summaries, or stage hunks directly from the Changes view.</p>`);
+			parts.push(`<p class="muted">No review yet. ${s.repo.changes} changed file(s). Generate a review to group the changes into categories with summaries, or ${w.direct} directly from the Changes view.</p>`);
 		} else {
 			const src = r.source.kind === 'session' ? 'forked coding session' : r.source.kind === 'skill' ? 'Claude session (/explain-yourself)' : 'new agent';
 			// Runs on a resumed or forked session report an estimated cost; see runCost() in agent.ts.
@@ -210,14 +227,14 @@
 					.map(
 						(sec) => `<div class="section ${sec.status}" data-section="${sec.id}">
 						<div class="section-head">
-							<span class="dot" title="${sec.status === 'staged' ? 'Staged' : sec.status === 'context' ? 'Unchanged context' : 'Not staged yet'}"></span>
+							<span class="dot" title="${sec.status === 'staged' ? w.staged[0].toUpperCase() + w.staged.slice(1) : sec.status === 'context' ? 'Unchanged context' : w.pending}"></span>
 							<span class="section-name"><a class="section-title" data-open="${sec.id}">${inline(sec.title)}</a>${sec.status === 'context' ? '' : sizePill(sec, SECTION_LIMITS)}${
 								sec.concerns.length ? `<span class="concern-icon" tabindex="0" data-concerns="${sec.id}" aria-label="${sec.concerns.length} review findings">${WARNING_ICON}</span>` : ''
 							}</span>
-							${sec.status === 'pending' ? `<button class="small" data-stage="${sec.id}" title="Stage every change inside this section">Stage</button>` : ''}
+							${sec.status === 'pending' ? `<button class="small" data-stage="${sec.id}" title="${w.stageTitle}">${w.stage}</button>` : ''}
 						</div>
 						<div class="file muted small"><a data-open="${sec.id}">${esc(sec.file)}${sec.lines ? `:${esc(sec.lines)}` : ''}</a>${
-								sec.nearby ? ` <span class="nearby" title="Whitespace changes and changes next to this section. Staging the section stages them too.">+${sec.nearby} nearby</span>` : ''}
+								sec.nearby ? ` <span class="nearby" title="Whitespace changes and changes next to this section. ${w.stages}">+${sec.nearby} nearby</span>` : ''}
 							${sec.comparable ? `<span class="views"><a data-open-diff="${sec.id}" title="Open as a diff">Diff</a> · <a data-compare="${sec.id}" title="Old and new versions side by side, without diff markup">Old ↔ New</a></span>` : ''}</div>
 						<div class="summary">${md(sec.summary)}</div>
 						${sec.related.length ? relatedList(sec) : ''}
@@ -226,7 +243,7 @@
 					.join('');
 				parts.push(`<details class="category ${done ? 'done' : ''}" data-category="${c.id}" ${open ? 'open' : ''}>
 					<summary><span class="cat-title">${inline(c.title)}${c.total ? sizePill(c, CATEGORY_LIMITS) : ''}</span> <span class="count">${c.staged}/${c.total}</span>
-					${!done ? `<button class="small" data-stage-category="${c.id}" title="Stage every change in this category">Stage all</button>` : ''}</summary>
+					${!done ? `<button class="small" data-stage-category="${c.id}" title="${w.stageAllTitle}">${w.stageAll}</button>` : ''}</summary>
 					<div class="behavior"><div class="label">Before</div>${md(c.oldBehavior)}</div>
 					<div class="behavior"><div class="label">After</div>${md(c.newBehavior)}</div>
 					${c.concerns.length ? `<div class="behavior concerns"><div class="label">Check</div>${concernList(c.concerns)}</div>` : ''}
@@ -239,7 +256,7 @@
 					.map((u) => `<div><a data-uncovered="${esc(u.file)}" data-line="${u.line}">${esc(u.file)}:${u.line}</a> <span class="muted small">${u.added || u.removed ? `+${u.added} -${u.removed}` : 'file'}</span></div>`)
 					.join('');
 				parts.push(`<details class="category uncovered" open><summary><span class="cat-title">Not covered by the review</span> <span class="count">${s.uncovered.length}</span>
-					${s.uncoveredPending ? '<button class="small" data-stage-uncovered title="Stage every change that no section covers">Stage all</button>' : ''}</summary>
+					${s.uncoveredPending ? `<button class="small" data-stage-uncovered title="${w.stageUncoveredTitle}">${w.stageAll}</button>` : ''}</summary>
 					<p class="muted small">These changes are not part of any section. They were made after the review or the agent missed them.</p>${items}</details>`);
 			}
 		}
@@ -506,6 +523,7 @@
 		while (grid.children.length < cells.length) {
 			grid.appendChild(document.createElement('span'));
 		}
+		const w = words();
 		cells.forEach((group, i) => {
 			const sq = /** @type {HTMLElement} */ (grid.children[i]);
 			const staged = group.filter((x) => x.staged).length;
@@ -516,8 +534,8 @@
 			sq.className = `sq ${done ? 'staged' : 'pending'} size-${SIZES[Math.max(...group.map((x) => x.size))]}`;
 			sq.title =
 				group.length === 1
-					? `${group[0].title} (${done ? 'staged' : 'to review'})`
-					: `${group.length} sections, ${staged} staged\n` + group.slice(0, 12).map((x) => `${x.staged ? '✓' : '•'} ${x.title}`).join('\n') + (group.length > 12 ? '\n…' : '');
+					? `${group[0].title} (${done ? w.staged : 'to review'})`
+					: `${group.length} sections, ${staged} ${w.staged}\n` + group.slice(0, 12).map((x) => `${x.staged ? '✓' : '•'} ${x.title}`).join('\n') + (group.length > 12 ? '\n…' : '');
 		});
 	}
 

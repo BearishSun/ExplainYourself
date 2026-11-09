@@ -40,7 +40,7 @@ export function virtualUri(repo: Workspace, doc: VirtualDoc): vscode.Uri {
 	if (doc.view === 'compare') {
 		// The tab title shows the base name; mark the old version there.
 		const ext = path.posix.extname(filePath);
-		filePath = `${filePath.substring(0, filePath.length - ext.length)} (HEAD)${ext}`;
+		filePath = `${filePath.substring(0, filePath.length - ext.length)} (${uiTerms(repo).head})${ext}`;
 	}
 	return vscode.Uri.from({ scheme: SCHEME, path: filePath, query: JSON.stringify(doc) });
 }
@@ -82,4 +82,25 @@ export function docContext(repo: Workspace | undefined, uri: vscode.Uri): DocCon
 
 export function errorMessage(e: unknown): string {
 	return e instanceof Error ? e.message : String(e);
+}
+
+/** Words the UI uses for staging. For a Perforce changelist, staging marks changes as reviewed. */
+export interface UiTerms {
+	stage: string;
+	unstage: string;
+	/** Group of staged files. */
+	staged: string;
+	/** Group of files with unstaged changes. */
+	changes: string;
+	/** Short names of the old version, the index and the working tree, for tab titles. */
+	head: string;
+	index: string;
+	worktree: string;
+}
+
+const GIT_UI: UiTerms = { stage: 'Stage', unstage: 'Unstage', staged: 'Staged', changes: 'Changes', head: 'HEAD', index: 'Index', worktree: 'Working Tree' };
+const P4_UI: UiTerms = { stage: 'Mark reviewed', unstage: 'Unmark', staged: 'Reviewed', changes: 'Not reviewed', head: '#have', index: 'Reviewed', worktree: 'Workspace' };
+
+export function uiTerms(repo: Workspace | undefined): UiTerms {
+	return repo?.p4 ? P4_UI : GIT_UI;
 }
