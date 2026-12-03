@@ -3,8 +3,8 @@ import * as path from 'path';
 import { AgentProgress, AgentRun, runAgent } from './agent';
 import { addedLines, buildChangeSet, ChangeSet } from './changes';
 import { snapSections } from './coverage';
-import { buildCoveragePrompt, buildPrompt, buildUpdatePrompt, UpdatedFile, UpdateMode } from './prompt';
-import { coverageGaps, renderCoverage } from './repair';
+import { buildPrompt, buildRepairPrompt, buildUpdatePrompt, UpdatedFile, UpdateMode } from './prompt';
+import { coverageGaps, longSections, renderRepair } from './repair';
 import { computeFingerprints, countFileLines, saveSnapshots, loadReview, mergeUpdate, normalizeReview, Review, reviewDir, reviewPath, saveReview, UPDATE_SCHEMA } from './review';
 import { loadGuidance } from './guidance';
 import { needsAgent, planUpdate, renderUpdate, UpdatePlan } from './update';
@@ -34,6 +34,11 @@ export interface GenerateOptions {
 	 * wrote some of the changed lines.
 	 */
 	chooseSession?: (candidates: SessionCandidate[]) => Promise<SessionCandidate | 'new' | undefined>;
+	/**
+	 * Runs before every new review, also when an update falls back to one: for a Perforce changelist, lets the user
+	 * choose what to compare against and switches to it. Returns whether the base changed; throws to cancel.
+	 */
+	chooseBase?: () => Promise<boolean>;
 	/** Receives the saved review after the first pass, when a coverage pass follows, so it can be shown already. */
 	onReview?: (review: Review) => Promise<void>;
 }
@@ -140,19 +145,29 @@ export async function reviewDelta(repo: Workspace, review: Review, changes: Chan
 
 /** Builds the change set, picks the context source, runs the agent and saves the review. */
 export async function generateReview(repo: Workspace, options: GenerateOptions): Promise<GenerateResult> {
-	options.onProgress({ kind: 'status', message: 'Collecting changes…' });
-	const changes = await buildChangeSet(repo);
-	if (changes.files.length === 0) {
-		throw new Error('There are no changes to review.');
+	const noChanges = () => new Error(repo.p4?.base === 'shelf' ? 'Nothing changed since the files were shelved.' : 'There are no changes to review.');
+	if (options.source.kind !== 'update') {
+		await options.chooseBase?.();
 	}
+	options.onProgress({ kind: 'status', message: 'Collecting changes…' });
+	let changes = await buildChangeSet(repo);
 
 	if (options.source.kind === 'update') {
+		if (changes.files.length === 0) {
+			throw noChanges();
+		}
 		const previous = await loadReview(repo.gitDir);
 		const files = previous && (await reviewDelta(repo, previous, changes));
 		if (previous && files) {
 			return updateReview(repo, changes, previous, files, options);
 		}
 		options.onProgress({ kind: 'status', message: 'The review cannot be updated incrementally; generating a new one.' });
+		if (await options.chooseBase?.()) {
+			changes = await buildChangeSet(repo);
+		}
+	}
+	if (changes.files.length === 0) {
+		throw noChanges();
 	}
 
 	let session: SessionCandidate | undefined;
@@ -211,13 +226,13 @@ export async function generateReview(repo: Workspace, options: GenerateOptions):
 		costUsd: result.costUsd
 	});
 	await saveWithSnapshot(repo, changes, parsed.review);
-	if (coverageGaps(parsed.review, changes).length === 0) {
+	if (coverageGaps(parsed.review, changes).length === 0 && longSections(parsed.review, changes).length === 0) {
 		return parsed;
 	}
 
-	// The reviewer can start on the first pass while the review session covers what it missed.
+	// The reviewer can start on the first pass while the review session fixes what it left.
 	await options.onReview?.(parsed.review);
-	const repaired = await repairCoverage(repo, changes, parsed, options);
+	const repaired = await repairReview(repo, changes, parsed, options);
 	if (repaired.review !== parsed.review) {
 		// Positions are in the files as of the first pass; its snapshot moves them along with later edits.
 		await saveReview(repo.gitDir, repaired.review);
@@ -226,28 +241,33 @@ export async function generateReview(repo: Workspace, options: GenerateOptions):
 }
 
 /**
- * Checks that the sections of a new review cover every changed line. When some do not, the review session
- * continues with only the uncovered lines, and adds or extends sections for them. Once: lines still uncovered
- * after that are left to the reviewer. A failed pass keeps the review as it is.
+ * Checks that the sections of a new review cover every changed line and read without scrolling. When they do
+ * not, the review session continues with only those problems: it adds or extends sections for the uncovered
+ * lines, and splits the long sections. Once: what is left after that stays for the reviewer. A failed pass
+ * keeps the review as it is.
  */
-export async function repairCoverage(repo: Workspace, changes: ChangeSet, parsed: GenerateResult, options: GenerateOptions): Promise<GenerateResult> {
+export async function repairReview(repo: Workspace, changes: ChangeSet, parsed: GenerateResult, options: GenerateOptions): Promise<GenerateResult> {
 	const { review, warnings } = parsed;
 	const gaps = coverageGaps(review, changes);
+	const long = longSections(review, changes);
 	const source = review.source;
-	if (gaps.length === 0 || !source.reviewSessionId || !source.reviewCwd) {
+	if ((gaps.length === 0 && long.length === 0) || !source.reviewSessionId || !source.reviewCwd) {
 		return parsed;
 	}
 
 	const files = new Set(gaps.map((g) => g.file)).size;
-	options.onProgress({ kind: 'status', message: `Covering ${gaps.length} change(s) the review missed, in ${files} file(s)…` });
-	const coverageFile = path.join(reviewDir(repo.gitDir), 'coverage.md');
-	writeFileSync(coverageFile, renderCoverage(review, gaps, changes));
+	const work = [long.length > 0 ? `splitting ${long.length} long section(s)` : '', gaps.length > 0 ? `covering ${gaps.length} change(s) the review missed, in ${files} file(s)` : '']
+		.filter(Boolean)
+		.join(' and ');
+	options.onProgress({ kind: 'status', message: `${work[0].toUpperCase()}${work.slice(1)}…` });
+	const repairFile = path.join(reviewDir(repo.gitDir), 'repair.md');
+	writeFileSync(repairFile, renderRepair(review, gaps, long, changes));
 	try {
 		const agent = runAgent({
 			claudePath: options.claudePath,
 			cwd: source.reviewCwd,
 			repoRoot: repo.root,
-			prompt: buildCoveragePrompt(coverageFile, vcsTerms(changes.p4)),
+			prompt: buildRepairPrompt(repairFile, { gaps: gaps.length > 0, long: long.length > 0 }, vcsTerms(changes.p4)),
 			model: options.model,
 			resumeSessionId: source.reviewSessionId,
 			schema: UPDATE_SCHEMA,
@@ -257,7 +277,7 @@ export async function repairCoverage(repo: Workspace, changes: ChangeSet, parsed
 		options.onStart?.(agent);
 		const result = await agent.result;
 
-		options.onProgress({ kind: 'status', message: 'Merging the new sections…' });
+		options.onProgress({ kind: 'status', message: 'Merging the changed sections…' });
 		// Invalid entries are skipped; the lines they were meant to cover stay listed as uncovered.
 		const merged = await mergeUpdate(review, result.output, new Set(), { head: repo.head, source, lineCount: lineCounter(repo) });
 		merged.review.updatedAt = review.updatedAt;
@@ -275,7 +295,7 @@ export async function repairCoverage(repo: Workspace, changes: ChangeSet, parsed
 		return { review: merged.review, warnings };
 	} catch (e) {
 		const reason = e instanceof Error ? e.message : String(e);
-		return { review, warnings: [...warnings, `Covering the changes without a section failed (${reason}); the review is saved without them.`] };
+		return { review, warnings: [...warnings, `Fixing the first pass of the review failed (${reason}); the review is saved as that pass wrote it.`] };
 	}
 }
 

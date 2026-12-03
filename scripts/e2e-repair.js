@@ -5,7 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const { Workspace } = require('../out/core/workspace.js');
 const { buildChangeSet } = require('../out/core/changes.js');
-const { repairCoverage } = require('../out/core/generate.js');
+const { repairReview } = require('../out/core/generate.js');
 const { coverageGaps } = require('../out/core/repair.js');
 const { loadReview, reviewDir } = require('../out/core/review.js');
 
@@ -31,7 +31,7 @@ const [dir, model = 'claude-sonnet-5-5'] = process.argv.slice(2);
 	const sessionBefore = review.source.reviewSessionId;
 
 	const started = Date.now();
-	const { review: repaired, warnings } = await repairCoverage(repo, changes, { review, warnings: [] }, {
+	const { review: repaired, warnings } = await repairReview(repo, changes, { review, warnings: [] }, {
 		claudePath: process.env.CLAUDE_PATH || 'claude',
 		model,
 		source: { kind: 'fresh' },
@@ -41,7 +41,7 @@ const [dir, model = 'claude-sonnet-5-5'] = process.argv.slice(2);
 	console.log(`\nRepaired in ${((Date.now() - started) / 1000).toFixed(1)} s, total cost $${repaired.source.costUsd?.toFixed(3)}`);
 	console.log(`Same session: ${repaired.source.reviewSessionId === sessionBefore}`);
 	warnings.forEach((w) => console.log(`WARNING ${w}`));
-	console.log(`\ncoverage.md:\n${fs.readFileSync(path.join(reviewDir(repo.gitDir), 'coverage.md'), 'utf8')}`);
+	console.log(`\nrepair.md:\n${fs.readFileSync(path.join(reviewDir(repo.gitDir), 'repair.md'), 'utf8')}`);
 	for (const c of repaired.categories) {
 		for (const s of c.sections) {
 			if (!before.has(s.id) || s === report || s.id === report.id) {

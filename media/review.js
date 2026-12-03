@@ -172,6 +172,13 @@
 		const repoLine = p4
 			? `<div class="repo" title="${esc(s.repo.root)}"><b>${p4.change === 'default' ? 'Default changelist' : `CL ${esc(p4.change)}`}</b> <span class="muted">· ${esc(p4.client)}</span> <a data-cmd="explainYourself.openP4Changelist" title="Review another changelist">Change…</a></div>
 				${p4.description ? `<div class="muted small">${esc(p4.description)}</div>` : ''}
+				${
+					p4.shelf
+						? `<div class="muted small" title="Old lines are the shelved version of each file. Files opened after shelving are compared with the revision they were opened at.">Compared with the shelved files (${p4.shelf.shelved})${
+								p4.shelf.notShelved.length ? ` · ${p4.shelf.notShelved.length} file(s) opened after shelving` : ''
+							}</div>`
+						: ''
+				}
 				${p4.warnings.map((m) => `<div class="warn small">${esc(m)}</div>`).join('')}
 				${p4.binaryFiles.length ? `<details class="small"><summary class="muted">${p4.binaryFiles.length} binary file(s), not reviewed</summary>${p4.binaryFiles.map((f) => `<div class="stale-file">${esc(f)}</div>`).join('')}</details>` : ''}`
 			: `<div class="repo" title="${esc(s.repo.root)}"><b>${esc(s.repo.name)}</b> ${s.repo.branch ? `<span class="muted">on ${esc(s.repo.branch)}</span>` : ''} <a data-cmd="explainYourself.switchSource" title="Review another repository or a Perforce changelist">Change…</a></div>`;

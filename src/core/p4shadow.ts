@@ -2,15 +2,29 @@ import { existsSync, promises as fs } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { git, GitError, gitText } from './exec';
-import { changeDescription, clientInfo, isTextType, OpenedFile, openedFiles, P4Connection, P4Runner, printToFile, runP4 } from './p4';
+import { changeDescription, clientInfo, isTextType, openedFiles, P4Connection, P4Runner, printToFile, runP4, ShelvedFile, shelvedFiles } from './p4';
 import { reviewDir } from './review';
+
+/** What the changes are compared against: the revision each file was opened at, or the changelist's shelved files. */
+export type P4Base = 'depot' | 'shelf';
+
+/** How the shelved files relate to the workspace, when the base is the shelf. */
+export interface ShelfSummary {
+	shelved: number;
+	/** Text files opened after shelving, by root-relative path; they keep the revision they were opened at as base. */
+	notShelved: string[];
+	/** Files synced to another revision since they were shelved, by root-relative path. */
+	synced: string[];
+	/** Shelved files no longer open in the changelist, by depot path. */
+	reverted: string[];
+}
 
 /** A text file of the changelist, as the shadow repository holds it. */
 export interface ShadowFile {
 	depotFile: string;
 	action: string;
 	type: string;
-	/** Revision the base content comes from; empty when the file has none, as for adds. */
+	/** Where the base content comes from: a revision, or `@=<change>#<digest>` for a shelved file; empty without a base, as for adds. */
 	baseRev: string;
 	/** Blob of the base content; empty without a base. */
 	baseSha: string;
@@ -27,6 +41,9 @@ interface Manifest {
 	client: string;
 	change: string;
 	root: string;
+	base: P4Base;
+	/** Set when the base is the shelf. */
+	shelf?: ShelfSummary;
 	/** Text files by root-relative path. */
 	files: Record<string, ShadowFile>;
 	binary: Record<string, ShadowBinaryFile>;
@@ -55,6 +72,8 @@ export interface P4ShadowOptions {
 
 /** Actions whose file has a depot revision to compare against. */
 const BASE_ACTIONS = new Set(['edit', 'delete', 'integrate', 'move/delete']);
+const DELETE_ACTIONS = new Set(['delete', 'move/delete']);
+const SHELF_PREFIX = '@=';
 const PRINT_CONCURRENCY = 6;
 const IDENTITY = ['-c', 'user.name=ExplainYourself', '-c', 'user.email=explainyourself@localhost'];
 
@@ -99,6 +118,7 @@ export class P4Shadow {
 	/** Whether the repository holds a synced state of the changelist, possibly from an earlier session. */
 	synced: boolean;
 	private manifest: Manifest;
+	private syncs: Promise<unknown> = Promise.resolve();
 
 	private constructor(
 		readonly conn: P4Connection,
@@ -109,7 +129,7 @@ export class P4Shadow {
 		private readonly run: P4Runner,
 		manifest: Manifest | null
 	) {
-		this.manifest = manifest ?? { client, change, root, files: {}, binary: {}, unresolved: [] };
+		this.manifest = manifest ?? { client, change, root, base: 'depot', files: {}, binary: {}, unresolved: [] };
 		this.synced = manifest !== null;
 	}
 
@@ -136,6 +156,25 @@ export class P4Shadow {
 		return [...this.manifest.unresolved];
 	}
 
+	get base(): P4Base {
+		return this.manifest.base;
+	}
+
+	/** How the shelved files relate to the workspace; unset unless the base is the shelf. */
+	get shelf(): ShelfSummary | undefined {
+		return this.manifest.base === 'shelf' ? this.manifest.shelf : undefined;
+	}
+
+	/** Whether a text file of the changelist is compared against its shelved version. */
+	isShelved(rel: string): boolean {
+		return this.manifest.files[rel]?.baseRev.startsWith(SHELF_PREFIX) ?? false;
+	}
+
+	/** Files shelved in the changelist now, from the server. */
+	shelvedFiles(): Promise<ShelvedFile[]> {
+		return shelvedFiles(this.run, this.conn, this.change);
+	}
+
 	/** Whether a root-relative path is a text file of the changelist. */
 	hasFile(rel: string): boolean {
 		if (rel in this.manifest.files) {
@@ -155,18 +194,37 @@ export class P4Shadow {
 
 	/**
 	 * Brings HEAD and the index in line with the files open in the changelist. New files get their base, or an
-	 * intent-to-add entry; files that left the changelist leave the index; when a base revision changes, the
-	 * reviewed part carries over where it merges cleanly. `exclusive` runs the index update, so that it does not
-	 * interleave with staging.
+	 * intent-to-add entry; files that left the changelist leave the index; when a base changes, the reviewed part
+	 * carries over where it merges cleanly. A different `base` switches what the changes are compared against;
+	 * files whose base changes with it start over as not reviewed. `exclusive` runs the index update, so that it
+	 * does not interleave with staging. Syncs run one at a time.
 	 */
-	async sync(exclusive: <T>(fn: () => Promise<T>) => Promise<T> = (fn) => fn()): Promise<SyncResult> {
-		const [opened, description] = await Promise.all([openedFiles(this.run, this.conn, this.client, this.change), changeDescription(this.run, this.conn, this.change)]);
+	sync(exclusive: <T>(fn: () => Promise<T>) => Promise<T> = (fn) => fn(), base?: P4Base): Promise<SyncResult> {
+		const result = this.syncs.then(() => this.syncNow(exclusive, base));
+		this.syncs = result.catch(() => undefined);
+		return result;
+	}
+
+	private async syncNow(exclusive: <T>(fn: () => Promise<T>) => Promise<T>, requested: P4Base | undefined): Promise<SyncResult> {
+		// Another process, such as the command line, may have synced the same repository since.
+		const stored = await loadManifest(this.gitDir);
+		if (stored && stored.root === this.root) {
+			this.manifest = stored;
+		}
+		const base = requested ?? this.manifest.base;
+		const [opened, description, shelved] = await Promise.all([
+			openedFiles(this.run, this.conn, this.client, this.change),
+			changeDescription(this.run, this.conn, this.change),
+			base === 'shelf' ? shelvedFiles(this.run, this.conn, this.change) : Promise.resolve([])
+		]);
 		this.description = description;
 		const warnings: string[] = [];
 		const previous = this.manifest;
-		const next: Manifest = { client: this.client, change: this.change, root: this.root, files: {}, binary: {}, unresolved: [] };
+		const next: Manifest = { client: this.client, change: this.change, root: this.root, base, files: {}, binary: {}, unresolved: [] };
+		const shelf = new Map(shelved.map((s) => [s.depotFile, s]));
+		const summary: ShelfSummary = { shelved: shelved.length, notShelved: [], synced: [], reverted: [] };
 
-		const toFetch: { rel: string; file: OpenedFile; rev: string }[] = [];
+		const toFetch: { rel: string; spec: string }[] = [];
 		for (const file of opened) {
 			const rel = this.relPath(file.clientFile);
 			if (rel === null) {
@@ -178,21 +236,59 @@ export class P4Shadow {
 				continue;
 			}
 			const old = previous.files[rel];
-			let rev = BASE_ACTIONS.has(file.action) ? file.workRev || file.haveRev : '';
-			if (file.unresolved) {
-				next.unresolved.push(rel);
-				if (old?.depotFile === file.depotFile && old.baseRev) {
-					// The base after the resolve is not known yet; keep comparing against the earlier one.
-					rev = old.baseRev;
+			const openedRev = BASE_ACTIONS.has(file.action) ? file.workRev || file.haveRev : '';
+			const shelvedFile = base === 'shelf' ? shelf.get(file.depotFile) : undefined;
+			let rev: string;
+			let spec = '';
+			if (shelvedFile) {
+				if (BASE_ACTIONS.has(shelvedFile.action) && /^\d+$/.test(shelvedFile.rev) && openedRev && shelvedFile.rev !== openedRev) {
+					summary.synced.push(rel);
 				}
+				if (DELETE_ACTIONS.has(shelvedFile.action)) {
+					if (!existsSync(path.join(this.root, rel))) {
+						// Deleted in the shelf and still deleted: nothing changed since shelving.
+						continue;
+					}
+					rev = '';
+				} else {
+					rev = `${SHELF_PREFIX}${this.change}#${shelvedFile.digest || `${shelvedFile.rev}:${shelvedFile.fileSize}`}`;
+					spec = `${file.depotFile}${SHELF_PREFIX}${this.change}`;
+				}
+			} else {
+				if (base === 'shelf') {
+					summary.notShelved.push(rel);
+				}
+				rev = openedRev;
+				if (file.unresolved) {
+					next.unresolved.push(rel);
+					if (old?.depotFile === file.depotFile && old.baseRev && !old.baseRev.startsWith(SHELF_PREFIX)) {
+						// The base after the resolve is not known yet; keep comparing against the earlier one.
+						rev = old.baseRev;
+					}
+				}
+				spec = rev ? `${file.depotFile}#${rev}` : '';
 			}
 			if (old && old.depotFile === file.depotFile && old.baseRev === rev) {
 				next.files[rel] = { ...old, action: file.action, type: file.type };
 			} else {
 				next.files[rel] = { depotFile: file.depotFile, action: file.action, type: file.type, baseRev: rev, baseSha: '' };
-				if (rev) {
-					toFetch.push({ rel, file, rev });
+				if (spec) {
+					toFetch.push({ rel, spec });
 				}
+			}
+		}
+		if (base === 'shelf') {
+			const open = new Set(opened.map((f) => f.depotFile));
+			summary.reverted = shelved.filter((s) => !open.has(s.depotFile)).map((s) => s.depotFile);
+			next.shelf = summary;
+			if (shelved.length === 0) {
+				warnings.push('The changelist has no shelved files; the files are compared with the revisions they were opened at.');
+			}
+			if (summary.synced.length > 0) {
+				warnings.push(`Synced to another revision since they were shelved, so their diff also shows the changes between the two revisions: ${summary.synced.join(', ')}.`);
+			}
+			if (summary.reverted.length > 0) {
+				warnings.push(`Shelved but no longer open in the changelist, so the review cannot show that they were reverted: ${summary.reverted.join(', ')}.`);
 			}
 		}
 
@@ -214,7 +310,7 @@ export class P4Shadow {
 		}
 		let indexChanged = false;
 		if (headChanged || fileSetChanged) {
-			indexChanged = await exclusive(() => this.updateIndex(previous, next, warnings));
+			indexChanged = await exclusive(() => this.updateIndex(previous, next, warnings, base === previous.base));
 		}
 
 		this.manifest = next;
@@ -234,8 +330,8 @@ export class P4Shadow {
 		return rel.split(path.sep).join('/');
 	}
 
-	/** Prints the base revisions as the client would sync them and stores them as blobs. */
-	private async fetchBases(items: { rel: string; file: OpenedFile; rev: string }[], warnings: string[]): Promise<{ rel: string; sha: string }[]> {
+	/** Prints the bases (`spec`: a revision or a shelved file) as the client would sync them and stores them as blobs. */
+	private async fetchBases(items: { rel: string; spec: string }[], warnings: string[]): Promise<{ rel: string; sha: string }[]> {
 		if (items.length === 0) {
 			return [];
 		}
@@ -249,11 +345,11 @@ export class P4Shadow {
 				const item = items[next++];
 				try {
 					await removeFile(out);
-					await printToFile(this.run, this.conn, `${item.file.depotFile}#${item.rev}`, out);
+					await printToFile(this.run, this.conn, item.spec, out);
 					const sha = await this.gitLine(['hash-object', '-w', '--no-filters', '--', out]);
 					results.push({ rel: item.rel, sha });
 				} catch (e) {
-					warnings.push(`Could not read the base revision of ${item.rel} (${e instanceof Error ? e.message : String(e)}); it shows as a new file.`);
+					warnings.push(`Could not read the base of ${item.rel}, ${item.spec} (${e instanceof Error ? e.message : String(e)}); it shows as a new file.`);
 				} finally {
 					await removeFile(out);
 				}
@@ -309,8 +405,11 @@ export class P4Shadow {
 		}
 	}
 
-	/** Updates the reviewed state for files that joined or left the changelist, or whose base changed. */
-	private async updateIndex(previous: Manifest, next: Manifest, warnings: string[]): Promise<boolean> {
+	/**
+	 * Updates the reviewed state for files that joined or left the changelist, or whose base changed. With
+	 * `carryOver`, the part of a file reviewed against its earlier base is merged into the new base.
+	 */
+	private async updateIndex(previous: Manifest, next: Manifest, warnings: string[], carryOver: boolean): Promise<boolean> {
 		const entries = new Map<string, string>();
 		const out = await gitText(this.root, [`--git-dir=${this.gitDir}`, 'ls-files', '-s', '-z'], { readOnly: true });
 		for (const record of out.split('\0')) {
@@ -325,7 +424,7 @@ export class P4Shadow {
 		for (const [rel, file] of Object.entries(next.files)) {
 			const old = previous.files[rel];
 			const indexed = entries.get(rel);
-			if (sameFile(old, file) && indexed !== undefined) {
+			if ((sameFile(old, file) || (!!file.baseSha && old?.baseSha === file.baseSha)) && indexed !== undefined) {
 				continue;
 			}
 			if (!file.baseSha) {
@@ -336,7 +435,7 @@ export class P4Shadow {
 				continue;
 			}
 			let sha = file.baseSha;
-			if (old?.baseSha && indexed !== undefined && indexed !== old.baseSha && old.depotFile === file.depotFile) {
+			if (carryOver && old?.baseSha && indexed !== undefined && indexed !== old.baseSha && old.depotFile === file.depotFile) {
 				// Part of the file was reviewed: carry that over to the new base where it merges cleanly.
 				try {
 					const merged = await this.mergeBlobs(indexed, old.baseSha, file.baseSha);
@@ -426,7 +525,7 @@ function manifestPath(gitDir: string): string {
 async function loadManifest(gitDir: string): Promise<Manifest | null> {
 	try {
 		const data = JSON.parse(await fs.readFile(manifestPath(gitDir), 'utf8')) as Manifest;
-		return data && typeof data.files === 'object' ? { ...data, binary: data.binary ?? {}, unresolved: data.unresolved ?? [] } : null;
+		return data && typeof data.files === 'object' ? { ...data, base: data.base ?? 'depot', binary: data.binary ?? {}, unresolved: data.unresolved ?? [] } : null;
 	} catch {
 		return null;
 	}

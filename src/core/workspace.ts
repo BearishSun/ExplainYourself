@@ -2,7 +2,7 @@ import { existsSync, promises as fs } from 'fs';
 import * as path from 'path';
 import { DiffLine, FileDiff } from './diff';
 import { gitText } from './exec';
-import { P4Shadow } from './p4shadow';
+import { P4Base, P4Shadow } from './p4shadow';
 import { ChangeListener, Repository } from './repository';
 import { reviewDir } from './review';
 import { isStaged, isUnstaged, StatusEntry } from './status';
@@ -139,15 +139,16 @@ export class Workspace {
 	}
 
 	/**
-	 * Opens the shadow repository of a Perforce changelist and syncs it with the changelist. When Perforce cannot
-	 * be reached, a changelist synced before opens as it was then.
+	 * Opens the shadow repository of a Perforce changelist and syncs it with the changelist, switching to `base`
+	 * when given. When Perforce cannot be reached, a changelist synced before opens as it was then, unless a
+	 * base switch was asked for.
 	 */
-	static async openP4(shadow: P4Shadow): Promise<{ workspace: Workspace; warnings: string[] }> {
+	static async openP4(shadow: P4Shadow, base?: P4Base): Promise<{ workspace: Workspace; warnings: string[] }> {
 		let warnings: string[];
 		try {
-			warnings = (await shadow.sync()).warnings;
+			warnings = (await shadow.sync(undefined, base)).warnings;
 		} catch (e) {
-			if (!shadow.synced) {
+			if (!shadow.synced || (base && base !== shadow.base)) {
 				throw e;
 			}
 			warnings = [`Showing the changelist as last synced: ${e instanceof Error ? e.message : String(e)}`];
@@ -161,7 +162,16 @@ export class Workspace {
 	}
 
 	get p4Info(): P4ChangeInfo | undefined {
-		return this.p4 && { change: this.p4.change, client: this.p4.client, description: this.p4.description, binaryFiles: this.p4.binaryFiles };
+		return (
+			this.p4 && {
+				change: this.p4.change,
+				client: this.p4.client,
+				description: this.p4.description,
+				binaryFiles: this.p4.binaryFiles,
+				base: this.p4.base,
+				shelf: this.p4.shelf
+			}
+		);
 	}
 
 	/** How review agents run for this workspace. */
@@ -170,14 +180,14 @@ export class Workspace {
 	}
 
 	/**
-	 * Brings a Perforce workspace in line with its changelist, refreshing when anything changed. Returns the
-	 * sync warnings. Nothing to do for git.
+	 * Brings a Perforce workspace in line with its changelist, refreshing when anything changed. `base` switches
+	 * what the changes are compared against (see P4Shadow.sync). Returns the sync warnings. Nothing to do for git.
 	 */
-	async sync(): Promise<string[]> {
+	async sync(base?: P4Base): Promise<string[]> {
 		if (!this.p4) {
 			return [];
 		}
-		const result = await this.p4.sync((fn) => this.main.exclusive(fn));
+		const result = await this.p4.sync((fn) => this.main.exclusive(fn), base);
 		if (result.indexChanged) {
 			this.resetHistory();
 		}

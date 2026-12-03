@@ -231,7 +231,7 @@ export class DiffController implements vscode.Disposable {
 
 		const entry = repo.status.find((e) => e.path === rel);
 		const name = path.posix.basename(rel);
-		const terms = uiTerms(repo);
+		const terms = uiTerms(repo, rel);
 		let left: vscode.Uri;
 		let right: vscode.Uri;
 		let title: string;

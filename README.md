@@ -25,7 +25,7 @@ An AI-assisted code review helper tool for VS Code. Before you commit, Claude ex
 4. Stage what you accept: **Stage** on a section, **Stage all** on a category, the **Stage hunk** buttons in the diff, or `Ctrl+Alt+S` for the selected lines.
 5. After you edit the code, **Update review** re-reviews only the sections your edits touch, and any new code.
 
-For a Perforce workspace, click **Open Perforce Changelist…** in the panel (or **Change…** next to the repository name) and pick a pending changelist. Everything works as above; **Reviewed** replaces **Stage**.
+For a Perforce workspace, click **Open Perforce Changelist…** in the panel (or **Change…** next to the repository name) and pick a pending changelist. Everything works as above; **Reviewed** replaces **Stage**. For a changelist with shelved files, each new review asks whether to review only the changes made since shelving, or the whole changelist.
 
 | Key | Action |
 | --- | --- |

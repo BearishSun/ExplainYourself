@@ -8,7 +8,7 @@ import { explainSection } from './core/explain';
 import { activeRulesFile, DEFAULT_REVIEW_RULES, userRulesFile } from './core/guidance';
 import { migrateUserData } from './core/legacy';
 import { clientInfo, pendingChanges, runP4, setP4Path } from './core/p4';
-import { defaultShadowRoot, pruneShadows } from './core/p4shadow';
+import { defaultShadowRoot, P4Base, pruneShadows } from './core/p4shadow';
 import { reviewDir, ReviewSection } from './core/review';
 import { claudeConfigDir, claudeConfigDirFor, SessionCandidate } from './core/sessions';
 import { selectSections } from './core/stager';
@@ -288,6 +288,55 @@ export async function activate(context: vscode.ExtensionContext): Promise<Explai
 		return pick?.choice;
 	};
 
+	/**
+	 * Before a new review of a changelist with shelved files, asks whether to compare with the shelved files or with
+	 * the revisions the files were opened at, and switches to the answer. Returns whether the base changed.
+	 */
+	const chooseP4Base = async (): Promise<boolean> => {
+		const shadow = state.repo?.p4;
+		if (!shadow) {
+			return false;
+		}
+		let shelved: number;
+		try {
+			shelved = (await shadow.shelvedFiles()).length;
+		} catch (e) {
+			log(`Could not list the shelved files; keeping the current base: ${errorMessage(e)}`);
+			return false;
+		}
+		let base: P4Base = 'depot';
+		if (shelved > 0) {
+			type Item = vscode.QuickPickItem & { base: P4Base };
+			const current = (b: P4Base) => (shadow.base === b ? ' · current' : '');
+			const pick = await vscode.window.showQuickPick<Item>(
+				[
+					{
+						label: '$(archive) Shelved files',
+						description: `${shelved} shelved file(s)${current('shelf')}`,
+						detail: 'Review only what changed since the files were shelved: what reviewers have not seen yet.',
+						base: 'shelf'
+					},
+					{
+						label: '$(file-code) Depot revisions',
+						description: `the whole changelist${current('depot')}`,
+						detail: 'Review every change, against the revisions the files were opened at.',
+						base: 'depot'
+					}
+				],
+				{ title: `CL ${shadow.change} has shelved files. Compare the workspace with:`, ignoreFocusOut: true }
+			);
+			if (!pick) {
+				throw new Error('Cancelled.');
+			}
+			base = pick.base;
+		}
+		if (base === shadow.base) {
+			return false;
+		}
+		await state.setP4Base(base);
+		return true;
+	};
+
 	const startGeneration = async (source: Parameters<AppState['generate']>[0], ask = config().get<boolean>('askForSession', true)) => {
 		if (!requireRepo()) {
 			return;
@@ -308,7 +357,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Explai
 			}
 		}
 		vscode.commands.executeCommand('explainYourself.review.focus');
-		if (await state.generate(source, account.claudePath, ask ? chooseSession : undefined)) {
+		if (await state.generate(source, account.claudePath, ask ? chooseSession : undefined, chooseP4Base)) {
 			vscode.window.showInformationMessage('ExplainYourself: the review is up to date; no reviewed file changed.');
 		}
 		if (state.generation?.error) {

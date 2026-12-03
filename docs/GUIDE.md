@@ -105,15 +105,28 @@ The extension checks the changelist every 30 seconds (`explainYourself.p4Refresh
 - binary files are listed in the panel but not reviewed;
 - without a connection, for example with the VPN down, the review keeps working with the last state.
 
+### Shelved changelists
+
+When a changelist has shelved files, every new review (**Generate review**, **Full regenerate**, or an update that has to start over) asks what to compare the workspace with:
+
+- **Shelved files**: only what changed since the files were shelved, which is what reviewers of the shelf have not seen yet. A file opened after shelving is compared with the revision it was opened at, so all of its changes count. A file deleted in the shelf and still deleted shows nothing.
+- **Depot revisions**: the whole changelist, as described above.
+
+**Update review** keeps the base of the review it updates. With the shelf as base, shelving again moves the base to the new shelf (the extension notices the changed content), and what you marked as reviewed carries over where it merges cleanly. The panel shows the base under the changelist description, and the diff tab of a shelved file names its old side **Shelf**.
+
+Switching the base starts the review marks over for every file whose base changes. Two cases get a warning: a file synced to another revision since it was shelved, whose diff then also contains the changes between the two revisions; and a file that is shelved but no longer open, whose revert the review cannot show. The prompt tells Claude about both, and that the shelved version is what reviewers already saw.
+
 The review agent may run read-only `p4` commands (`describe`, `filelog`, `annotate`, `print`, `diff` and others) instead of git commands, with `P4CLIENT` set to the client. The prompt names the changelist and includes its description. Sessions that ran `p4` commands with the changelist number, such as the session that created it, rank first among sessions that wrote as many of its lines.
 
-Picking a changelist removes the data of changelists that are no longer pending, such as submitted ones. `/explain-yourself` works for changelists too: the skill passes `--p4-change <number>`. Needs git 2.25 or later.
+Picking a changelist removes the data of changelists that are no longer pending, such as submitted ones. `/explain-yourself` works for changelists too: the skill passes `--p4-change <number>`, and for a changelist with shelved files, the session asks you which base to use and passes `--p4-base shelf` or `--p4-base depot`. Needs git 2.25 or later.
 
 ## Where the context comes from
 
 The review is written for a reviewer who has never seen the code. Claude gets the most context from the session that wrote the code. **Generate review** searches recent Claude Code transcripts (`~/.claude/projects`, or the projects of the repository's profile, see below) for the sessions that wrote the uncommitted code, and asks which one to fork (`claude -p --resume <id> --fork-session`), so the reviewer agent inherits the whole conversation. The original session is not modified. A session ranks by how many of the added lines it wrote, not by how often it touched the files, so a session whose edits are long committed ranks last. Edits of the session's subagents count too, and so do lines it wrote outside the repository, such as a draft copied in later or a script that generates the code. The list ends with **New agent**: it starts without a session, receives the matching transcripts, and greps them for intent and requirements. Turn off `explainYourself.askForSession` to skip the question: the best match is forked when it wrote any of the lines, otherwise a new agent starts.
 
-After the agent returns the review, the extension checks that its sections cover every changed line. If some lines have none, the review is shown right away, and the same agent session continues in the background with only those lines (`coverage.md`, next to the review): it extends a neighbouring section or adds new ones, which then appear in the panel. A one-line bar above the review shows the pass; expand it for the log, or cancel it to keep the review as it is. This happens once; anything still uncovered is listed under **Not covered by the review**.
+Sections are kept short enough to read without scrolling: the agent is asked for at most 50 lines per section, counting removed lines shown between them. It splits a long function into parts, and gives changes that are far apart sections of their own instead of one section stretched over the unchanged code between them. Sections of removed code only, and code that cannot be split, such as one long table, may be longer.
+
+After the agent returns the review, the extension checks that its sections cover every changed line and that none is longer than 60 lines. If not, the review is shown right away, and the same agent session continues in the background with only those problems (`repair.md`, next to the review): it splits the long sections, and extends a neighbouring section or adds new ones for the uncovered lines; the changes then appear in the panel. A one-line bar above the review shows the pass; expand it for the log, or cancel it to keep the review as it is. This happens once; anything still uncovered is listed under **Not covered by the review**.
 
 With several Claude Code profiles, such as a work account in `~/.claude-work`, a repository names its profile in `.claude/profile`: a file containing `work` selects `~/.claude-work`, and in general `<name>` selects `~/.claude-<name>`. Without the file, or when that folder does not exist, the default profile is used (`CLAUDE_CONFIG_DIR`, or `~/.claude`). The extension then searches that profile's transcripts, runs every review agent in it (so a forked session continues under the same account), shows its account and profile name in the status bar and the Review panel, and installs `/explain-yourself` there.
 

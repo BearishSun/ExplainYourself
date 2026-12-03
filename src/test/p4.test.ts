@@ -1,10 +1,13 @@
 import * as assert from 'assert';
+import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { test } from 'node:test';
 import { runAgent } from '../core/agent';
 import { buildChangeSet } from '../core/changes';
+import { loadGuidance } from '../core/guidance';
+import { buildPrompt } from '../core/prompt';
 import { P4Runner } from '../core/p4';
 import { P4Shadow, pruneShadows, shadowDir } from '../core/p4shadow';
 import { claudeConfigDirFor, claudeProfileName, findSessions } from '../core/sessions';
@@ -22,10 +25,22 @@ interface Opened {
 	unresolved?: boolean;
 }
 
-/** A Perforce server for one client: depot contents by "<depotFile>#<rev>" and the files open in change 123. */
+interface Shelved {
+	rel: string;
+	action: string;
+	rev?: string;
+	/** Shelved content, unless the shelf deletes the file. */
+	content?: string;
+}
+
+/**
+ * A Perforce server for one client: depot contents by "<depotFile>#<rev>", and the files open and shelved in
+ * change 123.
+ */
 class FakeServer {
 	readonly depot = new Map<string, string>();
 	opened: Opened[] = [];
+	shelved: Shelved[] = [];
 	calls: string[][] = [];
 
 	constructor(readonly root: string) {}
@@ -54,10 +69,21 @@ class FakeServer {
 						...(o.unresolved ? { unresolved: '' } : {})
 					}))
 				);
+			case 'describe': {
+				const record: Record<string, string> = { change: '123', desc: 'Add the feature\n', status: 'pending' };
+				this.shelved.forEach((s, i) => {
+					Object.assign(record, { [`depotFile${i}`]: `//depot/${s.rel}`, [`action${i}`]: s.action, [`type${i}`]: 'text', [`rev${i}`]: s.rev ?? 'none' });
+					if (s.content !== undefined) {
+						Object.assign(record, { [`digest${i}`]: createHash('md5').update(s.content).digest('hex').toUpperCase(), [`fileSize${i}`]: String(s.content.length) });
+					}
+				});
+				return json([record]);
+			}
 			case 'print': {
 				const out = a[a.indexOf('-o') + 1];
 				const spec = a[a.length - 1];
-				const content = this.depot.get(spec);
+				const shelved = /^\/\/depot\/(.*)@=123$/.exec(spec);
+				const content = shelved ? this.shelved.find((s) => s.rel === shelved[1])?.content : this.depot.get(spec);
 				if (content === undefined) {
 					throw new Error(`${spec} - no such file(s).`);
 				}
@@ -223,6 +249,90 @@ test('p4: the change set names the changelist, pairs moves as renames and lists 
 	assert.ok(text.includes('=== FILE: image.png (binary file in the changelist'));
 	assert.ok(ws.agent.shellTools.includes('Bash(p4 filelog:*)'));
 	assert.deepStrictEqual(ws.agent.env, { P4CLIENT: 'test_client' });
+});
+
+test('p4: with the shelf as base, only the changes made since shelving are reviewed; re-shelving moves the base', async () => {
+	const root = tempDir('explainyourself-p4ws-');
+	const server = new FakeServer(root);
+	const shelvedEdit = BASE.replace('c\n', 'C shelved\n');
+	server.depot.set('//depot/edit.txt#2', BASE);
+	server.depot.set('//depot/later.txt#1', lines('x', 'y'));
+	server.depot.set('//depot/gone.txt#1', lines('old'));
+	write(root, 'edit.txt', shelvedEdit.replace('h\n', 'H later\n'));
+	write(root, 'later.txt', lines('x', 'Y'));
+	write(root, 'added.txt', lines('n1', 'n2'));
+	write(root, 'synced.txt', lines('s'));
+	server.opened = [
+		{ rel: 'edit.txt', action: 'edit', workRev: '2' },
+		{ rel: 'later.txt', action: 'edit', workRev: '1' },
+		{ rel: 'gone.txt', action: 'delete', workRev: '1' },
+		{ rel: 'added.txt', action: 'add' },
+		{ rel: 'synced.txt', action: 'edit', workRev: '2' }
+	];
+	server.shelved = [
+		{ rel: 'edit.txt', action: 'edit', rev: '2', content: shelvedEdit },
+		{ rel: 'gone.txt', action: 'delete', rev: '1' },
+		{ rel: 'added.txt', action: 'add', content: lines('n1') },
+		{ rel: 'synced.txt', action: 'edit', rev: '1', content: lines('s') },
+		{ rel: 'reverted.txt', action: 'edit', rev: '3', content: lines('r') }
+	];
+	server.depot.set('//depot/synced.txt#2', lines('s'));
+	const { ws } = await open(server, tempDir('explainyourself-p4store-'));
+	assert.strictEqual(ws.p4!.base, 'depot');
+	assert.strictEqual(ws.unstaged.get('edit.txt')!.hunks.length, 2);
+	assert.ok(await ws.stageLines('edit.txt', (d) => selectHunks([d.hunks[1]])));
+
+	// Switching to the shelf: files whose base changes start over as not reviewed, so "H later" is not carried over.
+	const warnings = await ws.sync('shelf');
+	assert.ok(warnings.some((w) => w.includes('since they were shelved') && w.includes('synced.txt')));
+	assert.ok(warnings.some((w) => w.includes('no longer open') && w.includes('//depot/reverted.txt')));
+	assert.ok(!ws.canUndo);
+	assert.strictEqual((await ws.readHead('edit.txt')).toString('latin1'), shelvedEdit);
+	assert.strictEqual((await ws.readIndex('edit.txt')).toString('latin1'), shelvedEdit);
+	assert.deepStrictEqual(
+		ws.unstaged.get('edit.txt')!.hunks.flatMap((h) => h.lines.filter((l) => l.type !== ' ').map((l) => l.type + l.text.trim())),
+		['-h', '+H later']
+	);
+	assert.deepStrictEqual(
+		ws.unstaged.get('added.txt')!.hunks.flatMap((h) => h.lines.filter((l) => l.type !== ' ').map((l) => l.type + l.text.trim())),
+		['+n2']
+	);
+	assert.strictEqual(ws.unstaged.get('later.txt')!.hunks.length, 1);
+	// Deleted in the shelf and still deleted: nothing to review.
+	assert.ok(!ws.status.some((e) => e.path === 'gone.txt'));
+	assert.ok(ws.p4!.isShelved('edit.txt') && !ws.p4!.isShelved('later.txt'));
+	assert.deepStrictEqual(ws.p4Info!.shelf, { shelved: 5, notShelved: ['later.txt'], synced: ['synced.txt'], reverted: ['//depot/reverted.txt'] });
+
+	const changes = await buildChangeSet(ws);
+	assert.ok(fs.readFileSync(changes.annotatedPath, 'utf8').startsWith('Annotated change set: Perforce changelist 123, shelved version'));
+	const prompt = buildPrompt(ws.root, changes, { kind: 'skill', outputFile: 'draft.json', submitCommand: 'submit' }, await loadGuidance(ws.root, []));
+	assert.ok(prompt.includes('compared with its shelved files'));
+	assert.ok(prompt.includes('Opened after shelving') && prompt.includes('`later.txt`'));
+	assert.ok(prompt.includes('`//depot/reverted.txt`'));
+
+	// Reviewed since, then edited and shelved again: the base moves to the new shelf, and only later edits show.
+	assert.ok(await ws.stageLines('edit.txt', (d) => selectHunks(d.hunks)));
+	write(root, 'edit.txt', shelvedEdit.replace('h\n', 'H later\n').replace('j\n', 'J newer\n'));
+	server.shelved[0].content = shelvedEdit.replace('h\n', 'H later\n').replace('j\n', 'J newer\n');
+	await ws.sync();
+	assert.strictEqual((await ws.readHead('edit.txt')).toString('latin1'), server.shelved[0].content);
+	assert.ok(!ws.unstaged.has('edit.txt') && !ws.staged.has('edit.txt'));
+	write(root, 'edit.txt', server.shelved[0].content.replace('a\n', 'A local\n'));
+	await ws.refresh();
+	assert.strictEqual(ws.unstaged.get('edit.txt')!.hunks.length, 1);
+
+	// A sync without changes prints nothing new.
+	const prints = server.calls.filter((c) => c[0] === 'print').length;
+	await ws.sync();
+	assert.strictEqual(server.calls.filter((c) => c[0] === 'print').length, prints);
+
+	// Back to the depot revisions: the whole changelist again, with the review marks of edit.txt reset.
+	await ws.sync('depot');
+	assert.strictEqual(ws.p4!.base, 'depot');
+	assert.strictEqual(ws.p4Info!.shelf, undefined);
+	assert.strictEqual((await ws.readIndex('edit.txt')).toString('latin1'), BASE);
+	assert.ok(ws.status.some((e) => e.path === 'gone.txt'));
+	assert.strictEqual(ws.unstaged.get('added.txt')!.hunks[0].newCount, 2);
 });
 
 test('p4: CRLF files compare byte for byte, whatever .gitattributes the workspace holds', async () => {

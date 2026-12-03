@@ -17,7 +17,7 @@ import { buildPrompt } from '../core/prompt';
 import { findSessions, REVIEW_PROMPT_START, REVIEW_SESSION_NAME } from '../core/sessions';
 import { adoptSnapshot, computeFingerprints, loadReview, loadSnapshot, mergeUpdate, normalizeReview, Review, saveReview, saveSnapshots } from '../core/review';
 import { Workspace } from '../core/workspace';
-import { coverageGaps, renderCoverage } from '../core/repair';
+import { coverageGaps, longSections, MAX_SECTION_LINES, renderRepair, sectionHeight } from '../core/repair';
 import { parseExplanation, sectionListing } from '../core/explain';
 import { applyForward, applyReverse, selectHunks, selectLines, selectSections, withAdjacentBlankLines } from '../core/stager';
 
@@ -744,7 +744,7 @@ test('coverage repair: lists only the uncovered lines, and merges extended and a
 
 	const gaps = coverageGaps(review, changes);
 	assert.deepStrictEqual(gaps.map((g) => [g.file, g.newRange]), [['a.cpp', { start: 4, end: 12 }], ['new.cpp', { start: 1, end: 1 }]]);
-	const text = renderCoverage(review, gaps, changes);
+	const text = renderRepair(review, gaps, [], changes);
 	assert.ok(text.includes('- c1: "C"') && text.includes('- c1s1 in category c1: "first", lines 1-3') && text.includes('Not covered: lines 4-12 (+9 -0)'));
 	assert.ok(text.includes('     5 +| \ta();') && !text.includes('second()'), 'only the uncovered lines are shown');
 
@@ -757,6 +757,56 @@ test('coverage repair: lists only the uncovered lines, and merges extended and a
 		['c1s3', { start: 1, end: 1 }, 'Z.']
 	]);
 	assert.deepStrictEqual(coverageGaps(merged.review, changes), []);
+});
+
+test('long sections: found by their height in the diff, listed with their changes, and split by the agent', async () => {
+	const body = Array.from({ length: 100 }, (_, i) => `\tstep${i}();`);
+	const dir = makeRepo({ 'a.cpp': lines('void run()', '{', ...body, '}', 'void next()', '{', '}') });
+	const edited = [...body];
+	edited[0] = '\tfirst();';
+	edited[99] = '\tlast();';
+	write(dir, 'a.cpp', lines('void run()', '{', ...edited, '}', 'void next()', '{', '}'));
+	const repo = await Workspace.open(dir);
+	const changes = await buildChangeSet(repo);
+	const sections = [
+		{ id: 'c1s1', file: 'a.cpp', title: 'run', summary: 'Run.', newRange: { start: 1, end: 103 }, notes: [{ line: 3, text: 'First.' }] },
+		{ id: 'c1s2', file: 'a.cpp', title: 'next', summary: 'Next.', newRange: { start: 104, end: 106 } }
+	];
+	const review = { head: '', title: 'T', overview: '', source: { kind: 'fresh' }, fingerprints: {}, categories: [{ id: 'c1', title: 'C', oldBehavior: 'o', newBehavior: 'n', sections }] } as unknown as Review;
+
+	// Replaced lines stand beside their old version; only removals without a counterpart add height.
+	assert.strictEqual(sectionHeight(changes.diffs.get('a.cpp'), sections[0]), 103);
+	assert.strictEqual(sectionHeight(changes.diffs.get('a.cpp'), { ...sections[0], newRange: { start: 1, end: 10 }, oldRange: { start: 1, end: 10 } }), 10);
+	const long = longSections(review, changes);
+	assert.deepStrictEqual(long.map((l) => [l.section.id, l.lines, l.next]), [['c1s1', 103, 'c1s2']]);
+	assert.ok(MAX_SECTION_LINES < 103);
+
+	const text = renderRepair(review, [], long, changes);
+	assert.ok(text.includes('- c1s1 in category c1: "run" in a.cpp, lines 1-103: 103 lines in the diff.'), text);
+	assert.ok(text.includes('Changes inside it: line 3 (+1 -1); line 102 (+1 -1).') && text.includes('Followed by c1s2. Notes at lines 3.'), text);
+	assert.ok(!text.includes('Not covered'), 'nothing is uncovered');
+
+	// The agent keeps the first part under the id and adds the second before the section that followed.
+	const output = {
+		categories: [
+			{
+				id: 'c1',
+				sections: [
+					{ id: 'c1s1', title: 'run: first step', summary: 'First.', newStart: 1, newEnd: 6, notes: [] },
+					{ file: 'a.cpp', title: 'run: last step', summary: 'Last.', newStart: 99, newEnd: 103, before: 'c1s2' }
+				]
+			}
+		]
+	};
+	const merged = await mergeUpdate(review, output, new Set(), { head: '', source: review.source, lineCount: async () => 106 });
+	assert.deepStrictEqual(merged.errors, []);
+	assert.deepStrictEqual(merged.review.categories[0].sections.map((s) => [s.id, s.title, s.newRange, s.notes]), [
+		['c1s1', 'run: first step', { start: 1, end: 6 }, undefined],
+		['c1s3', 'run: last step', { start: 99, end: 103 }, undefined],
+		['c1s2', 'next', { start: 104, end: 106 }, undefined]
+	]);
+	assert.deepStrictEqual(longSections(merged.review, changes), []);
+	assert.deepStrictEqual(coverageGaps(merged.review, changes), [], 'the unchanged code left out between the parts needs no section');
 });
 
 test('staging a section with a nearby change leaves the next section unstaged', async () => {

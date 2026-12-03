@@ -19,7 +19,7 @@ Run this command from the repository that contains the changes (pass --repo when
 
     node "${cliPath}" prepare --repo "<repository root>"
 
-In a Perforce workspace, also pass the changelist, as \`--p4-change <number>\` (or \`default\`).
+In a Perforce workspace, also pass the changelist, as \`--p4-change <number>\` (or \`default\`). When the changelist has shelved files, the command stops and asks for \`--p4-base\`: ask the user whether to review only the changes made since the files were shelved (\`--p4-base shelf\`) or the whole changelist (\`--p4-base depot\`), and run it again with their answer. Ask each time; do not reuse an earlier answer.
 
 It writes an annotated diff and prints the review instructions. Follow them exactly: write the review JSON to the file it names, then run the submit command it prints. The ExplainYourself extension in VS Code loads the result automatically.
 

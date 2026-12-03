@@ -156,9 +156,41 @@ export async function openedFiles(run: P4Runner, conn: P4Connection, client: str
 		}));
 }
 
+/** A file shelved in a pending changelist. */
+export interface ShelvedFile {
+	depotFile: string;
+	action: string;
+	type: string;
+	/** Revision the shelved file is based on; empty for adds. */
+	rev: string;
+	/** MD5 of the shelved content; changes when the file is shelved again with other content. */
+	digest: string;
+	fileSize: string;
+}
+
+/** Files shelved in a pending changelist; none for the default changelist, which cannot be shelved. */
+export async function shelvedFiles(run: P4Runner, conn: P4Connection, change: string): Promise<ShelvedFile[]> {
+	if (change === 'default') {
+		return [];
+	}
+	const [record] = await p4Json(run, conn, ['describe', '-S', '-s', change]);
+	const files: ShelvedFile[] = [];
+	for (let i = 0; record?.[`depotFile${i}`]; i++) {
+		files.push({
+			depotFile: record[`depotFile${i}`],
+			action: record[`action${i}`] ?? '',
+			type: record[`type${i}`] ?? 'text',
+			rev: record[`rev${i}`] ?? '',
+			digest: record[`digest${i}`] ?? '',
+			fileSize: record[`fileSize${i}`] ?? ''
+		});
+	}
+	return files;
+}
+
 /**
- * Writes a depot revision to a local file as the client would sync it: line endings, character set and
- * expanded keywords match the workspace file.
+ * Writes a depot revision, or a shelved file (`<depot path>@=<change>`), to a local file as the client would sync
+ * it: line endings, character set and expanded keywords match the workspace file.
  */
 export async function printToFile(run: P4Runner, conn: P4Connection, spec: string, outFile: string): Promise<void> {
 	await run(conn, ['print', '-q', '-o', outFile, spec]);

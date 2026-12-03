@@ -9,7 +9,7 @@ import { deriveOldRange, findCoverage, sectionStatus, SectionStatus, UncoveredCh
 import { FileDiff, LineRange } from '../core/diff';
 import { generateReview, GenerateOptions, GenerateSource } from '../core/generate';
 import { migrateRepositoryData } from '../core/legacy';
-import { P4Shadow } from '../core/p4shadow';
+import { P4Base, P4Shadow } from '../core/p4shadow';
 import { adoptSnapshot, computeFingerprints, DELETED, loadReview, Review, ReviewCategory, ReviewSection, reviewDir, saveReview, SectionNote } from '../core/review';
 import { loadSubmoduleSelection, saveSubmoduleSelection, Workspace } from '../core/workspace';
 import { config, log } from './util';
@@ -147,7 +147,11 @@ export class AppState implements vscode.Disposable {
 		}
 
 		const reviewWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(reviewDir(repo.gitDir)), 'review.json'));
-		const onReview = () => this.scheduleReviewReload();
+		const onReview = () => {
+			this.scheduleReviewReload();
+			// A review from the command line can come with another base.
+			this.syncP4();
+		};
 		reviewWatcher.onDidChange(onReview);
 		reviewWatcher.onDidCreate(onReview);
 		reviewWatcher.onDidDelete(onReview);
@@ -184,6 +188,19 @@ export class AppState implements vscode.Disposable {
 			}
 		} finally {
 			this.syncing = false;
+		}
+	}
+
+	/** Switches what the open changelist is compared against; files whose base changes start over as not reviewed. */
+	async setP4Base(base: P4Base): Promise<void> {
+		const repo = this.repo;
+		if (!repo?.p4 || repo.p4.base === base) {
+			return;
+		}
+		const warnings = await repo.sync(base);
+		if (this.repo === repo) {
+			this.setP4Warnings(warnings);
+			this.reviewEmitter.fire();
 		}
 	}
 
@@ -491,7 +508,7 @@ export class AppState implements vscode.Disposable {
 	}
 
 	/** Generates or updates the review. Returns true when an update found nothing to re-review. */
-	async generate(source: GenerateSource, claudePath: string, chooseSession?: GenerateOptions['chooseSession']): Promise<boolean> {
+	async generate(source: GenerateSource, claudePath: string, chooseSession?: GenerateOptions['chooseSession'], chooseBase?: GenerateOptions['chooseBase']): Promise<boolean> {
 		const repo = this.repo;
 		if (!repo || (this.generation && !this.generation.done)) {
 			return false;
@@ -514,6 +531,7 @@ export class AppState implements vscode.Disposable {
 				},
 				onStart: (run) => (state.run = run),
 				chooseSession,
+				chooseBase,
 				onReview: async () => {
 					state.followUp = true;
 					await this.reloadReview();

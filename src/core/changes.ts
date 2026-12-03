@@ -205,7 +205,12 @@ export async function buildChangeSet(ws: Workspace): Promise<ChangeSet> {
 	await fs.mkdir(dir, { recursive: true });
 	const annotatedPath = path.join(dir, 'changes.txt');
 	const legend = (
-		p4
+		p4?.shelf
+			? [
+					`Annotated change set: Perforce changelist ${p4.change}, shelved version (or, for files opened after shelving, the revision opened at) -> workspace file.`,
+					'Columns: old line (base) | new line (workspace) | marker (" " context, "-" removed, "+" added) | text.'
+				]
+			: p4
 			? [
 					`Annotated change set: Perforce changelist ${p4.change}, base revision (the revision each file was opened at) -> workspace file.`,
 					'Columns: old line (base revision) | new line (workspace) | marker (" " context, "-" removed, "+" added) | text.'

@@ -1,4 +1,5 @@
 import { GIT_SHELL_TOOLS, P4_SHELL_TOOLS } from './agent';
+import { P4Base, ShelfSummary } from './p4shadow';
 import { claudeConfigDirFor } from './sessions';
 
 /** The Perforce changelist a change set comes from. */
@@ -8,6 +9,9 @@ export interface P4ChangeInfo {
 	description: string;
 	/** Binary files of the changelist, which the review lists but does not diff. */
 	binaryFiles: string[];
+	base: P4Base;
+	/** Set when the base is the shelf. */
+	shelf?: ShelfSummary;
 }
 
 /** Words the prompts use for the two versions being compared and for history, per version control system. */
@@ -41,7 +45,12 @@ export const P4_TERMS: VcsTerms = {
 };
 
 export function vcsTerms(p4: P4ChangeInfo | undefined): VcsTerms {
-	return p4 ? P4_TERMS : GIT_TERMS;
+	if (!p4) {
+		return GIT_TERMS;
+	}
+	return p4.base === 'shelf'
+		? { ...P4_TERMS, old: 'base', showOld: `p4 print -q "<depot path>@=${p4.change}" for a shelved file, p4 print -q "<path>#have" for a file opened after shelving` }
+		: P4_TERMS;
 }
 
 /** How to run review agents for a repository: its Claude profile, and the commands it may run. */

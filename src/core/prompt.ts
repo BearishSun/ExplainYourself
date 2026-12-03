@@ -3,6 +3,9 @@ import { ReviewGuidance } from './guidance';
 import { REVIEW_PROMPT_START, SessionCandidate } from './sessions';
 import { GIT_TERMS, VcsTerms, vcsTerms } from './vcs';
 
+/** Longest section the agent should write, in lines shown in the diff, so it reads without scrolling. */
+export const SECTION_LINES = 50;
+
 export type PromptMode =
 	| { kind: 'fresh'; sessions: SessionCandidate[] }
 	| { kind: 'session' }
@@ -63,9 +66,23 @@ function sessionBlock(mode: PromptMode, terms: VcsTerms): string {
 /** Tells the agent which paths are inside submodules, which are separate repositories, or which changelist it reviews. */
 function sourceNote(changes: ChangeSet): string {
 	if (changes.p4) {
-		const { change, client, description, binaryFiles } = changes.p4;
+		const { change, client, description, binaryFiles, shelf } = changes.p4;
 		const name = change === 'default' ? 'the default changelist' : `changelist ${change}`;
-		const lines = [`- The change set is Perforce ${name} of client \`${client}\`. Old lines are the revision each file was opened at; new lines are the file in the workspace. p4 commands see the client.`];
+		const lines = shelf
+			? [
+					`- The change set is Perforce ${name} of client \`${client}\`, compared with its shelved files. Old lines are the shelved version of each file; new lines are the file in the workspace. Reviewers have already seen the shelved version, so the change set holds only what changed since the files were shelved: review that, and use the shelved code as context. \`p4 describe -S -s ${change}\` lists the shelved files and \`p4 print -q "<depot path>@=${change}"\` prints one. p4 commands see the client.`
+				]
+			: [`- The change set is Perforce ${name} of client \`${client}\`. Old lines are the revision each file was opened at; new lines are the file in the workspace. p4 commands see the client.`];
+		const list = (files: string[]) => files.map((f) => `\`${f}\``).join(', ');
+		if (shelf?.notShelved.length) {
+			lines.push(`- Opened after shelving, so compared with the revision they were opened at; all of their changes are new to reviewers: ${list(shelf.notShelved)}`);
+		}
+		if (shelf?.synced.length) {
+			lines.push(`- Synced to another revision since they were shelved; their diff also contains the changes others made between the two revisions, which are not part of this change: ${list(shelf.synced)}`);
+		}
+		if (shelf?.reverted.length) {
+			lines.push(`- Shelved but no longer open in the changelist, so reverted since shelving; the diff cannot show this, mention it in the overview where it matters: ${list(shelf.reverted)}`);
+		}
 		if (description) {
 			lines.push(`- Changelist description:\n${description.replace(/^/gm, '  > ')}`);
 		}
@@ -126,12 +143,13 @@ const CATEGORY_RULES = `   - title: a short noun phrase.
    - concerns (optional): review findings (see "Review checks") that do not belong to a single section, for example duplication between two sections or an architectural problem of the whole category.
    - sections: the regions of code the reviewer must read to understand the category.`;
 
-const sectionRules = (t: VcsTerms) => `   - A section is a region of code that is meaningful for understanding the change, not only the changed lines. When a function changed meaningfully, mark the whole function so the reviewer reads the new version as a unit. When only a small part of a large function changed, mark that part plus the smallest enclosing construct needed to understand it (a branch, a loop, a block).
+const sectionRules = (t: VcsTerms) => `   - A section is a region of code that is meaningful for understanding the change, not only the changed lines. When a function changed meaningfully, mark the whole function so the reviewer reads the new version as a unit, in parts when it is long (see the size rule below). When only a small part of a large function changed, mark that part plus the smallest enclosing construct needed to understand it (a branch, a loop, a block).
    - A method or function whose implementation is longer than 30 lines always gets a section of its own. Never put other code, such as a neighbouring method, in the same section.
+   - Size: a section fits on one screen, at most ${SECTION_LINES} lines counting the removed lines shown between its lines, so the reviewer reads it without scrolling. Split longer code into consecutive sections at natural boundaries: a long function gets one section per part (argument checks, setup, the main loop, cleanup), each titled with the function's name and the part, such as "Render: culling". When the changes in a region are far apart, give each change its own section with the code around it, and leave the unchanged code between them out; never stretch a section over unchanged code to join changes. Code that cannot be split, such as one long table, and sections that hold only removed code may be longer.
    - newStart/newEnd: 1-based inclusive lines in the ${t.new} version (the "new" column). Required unless the section covers removed code only. A section that covers a declaration or definition starts at the first line of the documentation comment above it, and ends at its last line, such as the closing brace. Take the numbers from the "new" column of the annotated diff; do not count lines yourself.
    - oldStart/oldEnd: 1-based inclusive lines in the ${t.old} version (the "old" column). Give them when removed or replaced code matters for understanding, for example a deleted or rewritten function. Otherwise omit them.
    - group (optional): a name shared by sections that show parts of one entity in different places, so the reviewer can jump between them. The main case is a declaration and its definition, for example a method added to a header and its implementation in the source file: give both sections the qualified name, such as "GpuDevice::EndFrame". Put grouped sections in the same category, give each part its own section, and do not group code only because one part calls the other.
-   - notes (optional): for a section that covers a method or function longer than 60 lines made of several distinct parts (for example argument checks, setup, the main loop, cleanup), add one note per part. line is the first ${t.new} line of the part, inside the section; text is one or two sentences on what the part does. The reviewer sees each note as a comment above its part in the diff, not in the review panel. Do not add notes to shorter code, and do not repeat the summary.
+   - notes (optional): for a section of more than 25 lines made of several distinct parts (for example argument checks, setup, the main loop, cleanup), add one note per part. line is the first ${t.new} line of the part, inside the section; text is one or two sentences on what the part does. The reviewer sees each note as a comment above its part in the diff, not in the review panel. Do not add notes to shorter code, and do not repeat the summary.
    - concerns (optional): review findings (see "Review checks") about the code in this section. The reviewer sees a warning icon next to the section and reads them on hover.
    - summary: 1-4 sentences on what this region does now and what changed in it, written for someone who has not seen it before. Mention the old behavior where it differs.
    - file: repository-relative path with forward slashes. Sections can point at unchanged files when a short piece of unchanged code is necessary to understand the change (for example a type definition), but keep those rare.
@@ -154,7 +172,11 @@ export function buildPrompt(root: string, changes: ChangeSet, mode: PromptMode, 
 				].join('\n')
 			: '## Output\nReturn the review as structured output matching the provided JSON schema.';
 	const terms = vcsTerms(changes.p4);
-	const scope = changes.p4 ? 'from the base revision of each file to the workspace' : 'from HEAD to the working tree (staged, unstaged and untracked files)';
+	const scope = changes.p4?.shelf
+		? 'from the shelved version of each file (or the revision it was opened at, for files opened after shelving) to the workspace'
+		: changes.p4
+			? 'from the base revision of each file to the workspace'
+			: 'from HEAD to the working tree (staged, unstaged and untracked files)';
 
 	return `${intro(terms)}
 
@@ -189,28 +211,46 @@ ${output}
 }
 
 /**
- * Follow-up prompt for the session that just wrote a review, when some changed lines have no section.
- * `coverageFile` lists them (see renderCoverage()). The agent returns only the sections it extends or adds.
+ * Follow-up prompt for the session that just wrote a review, when some changed lines have no section or some
+ * sections are too long to read without scrolling. `repairFile` lists them (see renderRepair()). The agent
+ * returns only the sections it changes or adds.
  */
-export function buildCoveragePrompt(coverageFile: string, terms: VcsTerms = GIT_TERMS): string {
-	return `Your review leaves some changed lines without a section, but every changed line must belong to a section. The review is otherwise complete; cover only these lines.
-
-## Inputs
-- The uncovered lines: ${coverageFile}
-  The categories of the review by id, then per file the sections of the file by id and the changed lines no section covers.
-
-## What to produce
+export function buildRepairPrompt(repairFile: string, work: { gaps: boolean; long: boolean }, terms: VcsTerms = GIT_TERMS): string {
+	const problems = [
+		work.long ? 'some sections are too long to read without scrolling' : '',
+		work.gaps ? 'some changed lines have no section, but every changed line must belong to one' : ''
+	].filter(Boolean);
+	const inputs = [
+		'the categories of the review by id',
+		work.long ? 'the sections that are too long, with where their changes are and the section that follows each' : '',
+		work.gaps ? 'per file the sections of the file by id and the changed lines no section covers' : ''
+	].filter(Boolean);
+	const long = `### Sections that are too long
+Split each into consecutive sections of at most ${SECTION_LINES} lines, as the size rule below says. When its changes are far apart, the parts cover each change with the code around it, and the unchanged code between them is left out.
+1. Keep the section's id for the first part: list it under its category with its id, the new newStart/newEnd (or oldStart/oldEnd), a title and summary for that part, and its notes (an empty list when it has none; notes outside the part are dropped).
+2. Add the other parts as new sections without an id, in order, under the same category, each with "before" set to the id of the section that follows the long one, as the file gives it. Leave "before" out when the file gives none.
+3. Leave a section as it is only when it cannot be split, such as one long table.
+`;
+	const gaps = `### Changed lines without a section
 For each block of uncovered lines:
-1. When the lines are part of the code a neighbouring section explains, such as the rest of its function, extend that section: list it under its category with its id and the new newStart/newEnd (or oldStart/oldEnd for removed lines). Give summary too when the old one no longer describes the larger section. Fields you leave out keep their value. Never add a second section for the rest of a function that a section already covers in part; extend that section.
+1. When the lines are part of the code a neighbouring section explains, such as the rest of its function, extend that section: list it under its category with its id and the new newStart/newEnd (or oldStart/oldEnd for removed lines). Give summary too when the old one no longer describes the larger section. Fields you leave out keep their value. Never add a second section for the rest of a function that a section already covers in part; extend that section, unless that makes it too long for the size rule.
 2. Otherwise add a new section without an id, under the category it belongs to. Use only the category ids listed in the file. Give "before" with a section id to place it before that section; without it, it goes after the sections of the same file.
 3. Add a new category, without an id and with title, oldBehavior and newBehavior, only when the code fits no existing category; give "before" with the id of the category it should precede.
-Return only the categories and sections you extend or add. Leave out everything else; it stays as it is.
+`;
+	return `Your review is otherwise complete, but ${problems.join(', and ')}. Fix only that.
+
+## Inputs
+- ${repairFile}: ${inputs.join('; then ')}.
+
+## What to produce
+${work.long ? long : ''}${work.long && work.gaps ? '\n' : ''}${work.gaps ? gaps : ''}
+Return only the categories and sections you change or add. Leave out everything else; it stays as it is.
 
 Section rules:
 ${sectionRules(terms)}
 
 ## Rules
-- Read the uncovered lines file first. Read the source files only where you need more context.
+- Read ${repairFile} first. Read the source files only where you need more context.
 - Do not modify any source files.
 
 ## Output

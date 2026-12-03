@@ -85,9 +85,11 @@ export async function planUpdate(repo: Workspace, previous: Review, files: Updat
 				f.reason === 'added'
 					? 'it is new in the change set'
 					: f.headMoved
-						? repo.p4
-							? 'its base revision changed through a sync and resolve'
-							: 'its HEAD version changed through a commit'
+						? repo.p4?.base === 'shelf'
+							? 'its base changed: it was shelved again, or synced and resolved'
+							: repo.p4
+								? 'its base revision changed through a sync and resolve'
+								: 'its HEAD version changed through a commit'
 						: current === null
 							? 'it was deleted'
 							: snapshot === null

@@ -164,6 +164,7 @@ export class ReviewView implements vscode.WebviewViewProvider {
 										client: repo.p4.client,
 										description: repo.p4.description.split(/\r?\n/)[0] ?? '',
 										binaryFiles: repo.p4.binaryFiles,
+										shelf: repo.p4.shelf ?? null,
 										warnings: s.p4Warnings
 									}
 								: null,

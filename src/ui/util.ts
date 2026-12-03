@@ -40,7 +40,7 @@ export function virtualUri(repo: Workspace, doc: VirtualDoc): vscode.Uri {
 	if (doc.view === 'compare') {
 		// The tab title shows the base name; mark the old version there.
 		const ext = path.posix.extname(filePath);
-		filePath = `${filePath.substring(0, filePath.length - ext.length)} (${uiTerms(repo).head})${ext}`;
+		filePath = `${filePath.substring(0, filePath.length - ext.length)} (${uiTerms(repo, doc.rel).head})${ext}`;
 	}
 	return vscode.Uri.from({ scheme: SCHEME, path: filePath, query: JSON.stringify(doc) });
 }
@@ -101,6 +101,10 @@ export interface UiTerms {
 const GIT_UI: UiTerms = { stage: 'Stage', unstage: 'Unstage', staged: 'Staged', changes: 'Changes', head: 'HEAD', index: 'Index', worktree: 'Working Tree' };
 const P4_UI: UiTerms = { stage: 'Mark reviewed', unstage: 'Unmark', staged: 'Reviewed', changes: 'Not reviewed', head: '#have', index: 'Reviewed', worktree: 'Workspace' };
 
-export function uiTerms(repo: Workspace | undefined): UiTerms {
-	return repo?.p4 ? P4_UI : GIT_UI;
+/** `rel`: the file the words are for, which names its old version. */
+export function uiTerms(repo: Workspace | undefined, rel?: string): UiTerms {
+	if (!repo?.p4) {
+		return GIT_UI;
+	}
+	return rel && repo.p4.isShelved(rel) ? { ...P4_UI, head: 'Shelf' } : P4_UI;
 }
