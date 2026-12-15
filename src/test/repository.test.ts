@@ -18,6 +18,9 @@ import { findSessions, REVIEW_PROMPT_START, REVIEW_SESSION_NAME } from '../core/
 import { adoptSnapshot, computeFingerprints, loadReview, loadSnapshot, mergeUpdate, normalizeReview, Review, saveReview, saveSnapshots } from '../core/review';
 import { Workspace } from '../core/workspace';
 import { coverageGaps, longSections, MAX_SECTION_LINES, renderRepair, sectionHeight } from '../core/repair';
+
+// Session searches read this Codex home, never the user's.
+process.env.CODEX_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'explainyourself-codex-'));
 import { parseExplanation, sectionListing } from '../core/explain';
 import { applyForward, applyReverse, selectHunks, selectLines, selectSections, withAdjacentBlankLines } from '../core/stager';
 

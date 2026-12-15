@@ -1,5 +1,6 @@
 // Checks that review generation can fork an existing session (claude -p --resume <id> --fork-session).
 // Usage: node scripts/e2e-fork.js <scratch repo from e2e-generate.js> [model]
+const { agentModels } = require('./agent-paths');
 const { execFileSync } = require('child_process');
 const { Workspace } = require('../out/core/workspace.js');
 const { generateReview } = require('../out/core/generate.js');
@@ -19,9 +20,9 @@ const claude = process.env.CLAUDE_PATH || 'claude';
 
 	const repo = await Workspace.open(dir);
 	const { review } = await generateReview(repo, {
-		claudePath: claude,
-		model,
-		source: { kind: 'session', session: { sessionId, cwd: dir, transcript: '', title: 'seed', lastActive: new Date(), editedFiles: {}, writtenLines: 0, lastEdit: null } },
+		paths: { claude },
+		...agentModels(model),
+		source: { kind: 'session', session: { agent: 'claude', sessionId, cwd: dir, transcript: '', title: 'seed', lastActive: new Date(), editedFiles: {}, writtenLines: 0, lastEdit: null } },
 		sessionMaxAgeDays: 1,
 		onProgress: (p) => console.log(`[${p.kind}] ${p.message.slice(0, 120).replace(/\n/g, ' ')}`)
 	});

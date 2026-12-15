@@ -1,5 +1,6 @@
 import { ChangeSet } from './changes';
 import { ReviewGuidance } from './guidance';
+import { AGENT_NAMES } from './agent';
 import { REVIEW_PROMPT_START, SessionCandidate } from './sessions';
 import { GIT_TERMS, VcsTerms, vcsTerms } from './vcs';
 
@@ -21,7 +22,7 @@ function sessionBlock(mode: PromptMode, terms: VcsTerms): string {
 	if (mode.kind === 'session') {
 		return [
 			'## Context from this session',
-			'You are continuing the Claude Code session in which (at least some of) these changes were made.',
+			'You are continuing the coding session in which (at least some of) these changes were made.',
 			'Use what you know from the conversation about intent, requirements and design decisions.',
 			'The code may have changed after the conversation: describe the code as it is now, and verify every claim against the files.',
 			'Set sourceSession to the id of this session if you know it.'
@@ -39,7 +40,7 @@ function sessionBlock(mode: PromptMode, terms: VcsTerms): string {
 	if (mode.sessions.length === 0) {
 		return [
 			'## Context from earlier sessions',
-			`No recent Claude Code session transcript edited these files. Derive intent from the code, ${terms.history} and comments only.`
+			`No recent Claude Code or Codex session transcript edited these files. Derive intent from the code, ${terms.history} and comments only.`
 		].join('\n');
 	}
 
@@ -49,14 +50,14 @@ function sessionBlock(mode: PromptMode, terms: VcsTerms): string {
 			const files = Object.entries(s.editedFiles)
 				.map(([f, n]) => `${f} x${n}`)
 				.join(', ');
-			return `- ${s.transcript}\n  session ${s.sessionId}, last active ${s.lastActive.toISOString()}, first prompt: "${s.title}"\n  edited: ${files}`;
+			return `- ${s.transcript}\n  ${AGENT_NAMES[s.agent]} session ${s.sessionId}, last active ${s.lastActive.toISOString()}, first prompt: "${s.title}"\n  edited: ${files}`;
 		})
 		.join('\n');
 	return [
 		'## Context from earlier sessions',
-		'These Claude Code session transcripts edited files in this change set (most relevant first). Each is a JSONL file with one event per line; they can be very large.',
+		'These coding session transcripts (Claude Code or Codex) edited files in this change set (most relevant first). Each is a JSONL file with one event per line; they can be very large.',
 		list,
-		'Search them with Grep (for example for a changed file name or a distinctive identifier) and read the surrounding user and assistant messages.',
+		'Search them (for example for a changed file name or a distinctive identifier) and read the surrounding user and assistant messages.',
 		'Look for the user requests, requirements and design decisions behind the changes. Do not read transcripts end to end.',
 		'Transcripts can describe intermediate states that were later reverted: describe the code as it is now.',
 		'Set sourceSession to the id of the session that produced most of the changes.'
@@ -155,7 +156,7 @@ const sectionRules = (t: VcsTerms) => `   - A section is a region of code that i
    - file: repository-relative path with forward slashes. Sections can point at unchanged files when a short piece of unchanged code is necessary to understand the change (for example a type definition), but keep those rare.
    - Moved code: a diff shows code that moved as removed in one place and added in another, in full, so the reviewer cannot tell how much of it really changed. Look for it: code moved to another file, code in a renamed file, and code moved to another place in its file, relative to the code before and after it. For each move, the summary of the section at the new place starts by saying where the code came from and whether it moved unchanged or also changed. When it changed, name every change, however small, such as a renamed identifier, a changed condition or an added parameter, with where it is, so the reviewer reads those and skips the rest. Compare the removed and added text line by line to tell; do not guess from their size. The section at the old place, which holds only removed code, gets a one-line summary that points to the new place. Give both sections the same group, so the reviewer can jump between them. In a renamed file whose content ${t === GIT_TERMS ? 'git' : 'the diff'} matched, the diff shows only the real changes: say in the file's first section that the file was renamed, and from where.
    - Every changed line ("-" or "+") must belong to at least one section. An empty or binary file has no lines and needs no section; mention it in its category's text when it matters. Each changed line should belong to only one category where possible.
-   - Take line numbers from the annotated diff or from reading the files. Never estimate them. Use Read on the ${t.new} file to find the exact start and end of a function.`;
+   - Take line numbers from the annotated diff or from reading the files. Never estimate them. Read the ${t.new} file to find the exact start and end of a function.`;
 
 /** Builds the instructions for the review agent. */
 export function buildPrompt(root: string, changes: ChangeSet, mode: PromptMode, guidance: ReviewGuidance): string {

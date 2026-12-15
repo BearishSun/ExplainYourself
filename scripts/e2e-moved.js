@@ -2,6 +2,7 @@
 // scratch repository where code moved to a new file with one change, moved within its file unchanged, and
 // sits in a renamed file with one edit.
 // Usage: node scripts/e2e-moved.js [model]
+const { agentModels, agentPaths } = require('./agent-paths');
 const { execFileSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
@@ -87,8 +88,8 @@ fs.writeFileSync(path.join(dir, 'src', 'color.ts'), colors.replace(".join('');",
 	const repo = await Workspace.open(dir);
 	const started = Date.now();
 	const { review, warnings } = await generateReview(repo, {
-		claudePath: process.env.CLAUDE_PATH || 'claude',
-		model,
+		paths: await agentPaths(),
+		...agentModels(model),
 		source: { kind: 'fresh' },
 		sessionMaxAgeDays: 1,
 		onProgress: (p) => p.kind === 'status' && console.log(`[status] ${p.message}`)

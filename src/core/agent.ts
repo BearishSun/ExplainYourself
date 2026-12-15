@@ -1,4 +1,8 @@
 import { ChildProcess, spawn } from 'child_process';
+import { existsSync, promises as fs } from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { CODEX_DEFAULT_MODEL, codexRunArgs, codexSessionsDir, CodexStream, strictSchema } from './codex';
 import { claudeProjectsDir, REVIEW_SESSION_NAME } from './sessions';
 import { OUTPUT_SCHEMA } from './review';
 
@@ -7,8 +11,42 @@ export interface AgentProgress {
 	message: string;
 }
 
+/** The coding agent CLI a review runs in. */
+export type AgentKind = 'claude' | 'codex';
+
+/** Paths of the agent CLIs that were found. */
+export interface AgentPaths {
+	claude?: string;
+	codex?: string;
+}
+
+export const AGENT_NAMES: Record<AgentKind, string> = { claude: 'Claude Code', codex: 'Codex' };
+
+/** The model each agent runs; undefined leaves the choice to the agent's own configuration. */
+export interface AgentModels {
+	claude?: string;
+	codex?: string;
+}
+
+/** The agent that runs a model: Codex for OpenAI models, Claude Code for the rest and for the Claude Code default (empty). */
+export function agentForModel(model: string | undefined): AgentKind {
+	return !!model && (model === CODEX_DEFAULT_MODEL || /^(gpt-|o\d|codex-)/i.test(model)) ? 'codex' : 'claude';
+}
+
+/** `preferred` when its CLI was found, otherwise the other agent when its CLI was; `preferred` when neither was, to fail with its name. */
+export function availableAgent(preferred: AgentKind, paths: AgentPaths): AgentKind {
+	const other: AgentKind = preferred === 'claude' ? 'codex' : 'claude';
+	return paths[preferred] || !paths[other] ? preferred : other;
+}
+
+/** True for the error of resuming a session that no longer exists. */
+export function isMissingSession(e: unknown): boolean {
+	return /No conversation found|no rollout found/i.test(e instanceof Error ? e.message : String(e));
+}
+
 export interface AgentOptions {
-	claudePath: string;
+	agent: AgentKind;
+	paths: AgentPaths;
 	/** Directory the agent runs in. For forked sessions this must be the session's original directory. */
 	cwd: string;
 	repoRoot: string;
@@ -105,8 +143,101 @@ export function runCost(result: Record<string, unknown>, resumed: boolean): numb
 	return session > 0 ? total * Math.min(1, run / session) : undefined;
 }
 
-/** Launches `claude -p` with structured output and streams its progress. */
+/** A CLI to start, and what to send it on stdin. */
+interface ProcessSpec {
+	name: string;
+	file: string;
+	args: string[];
+	cwd: string;
+	env: NodeJS.ProcessEnv;
+	prompt: string;
+}
+
+/**
+ * Starts an agent CLI that prints one JSON event per line, hands each event to `onEvent`, and settles with what
+ * `finish` makes of the run once the process exits. `finish` throws when the run failed.
+ */
+function streamProcess(
+	spec: Promise<ProcessSpec>,
+	onEvent: (event: Record<string, unknown>) => void,
+	finish: (code: number | null, stderr: string) => AgentResult,
+	cleanup?: () => Promise<unknown>
+): AgentRun {
+	let child: ChildProcess | null = null;
+	let cancelled = false;
+
+	const run = (s: ProcessSpec) =>
+		new Promise<AgentResult>((resolve, reject) => {
+			if (cancelled) {
+				reject(new Error('Cancelled.'));
+				return;
+			}
+			const shell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(s.file);
+			child = spawn(s.file, s.args, { cwd: s.cwd, windowsHide: true, shell, env: s.env });
+
+			let buffer = '';
+			let stderr = '';
+			const handleLine = (line: string) => {
+				if (!line.trim()) {
+					return;
+				}
+				try {
+					onEvent(JSON.parse(line));
+				} catch {
+					// Not an event.
+				}
+			};
+
+			child.stdout!.setEncoding('utf8');
+			child.stdout!.on('data', (chunk: string) => {
+				buffer += chunk;
+				let nl: number;
+				while ((nl = buffer.indexOf('\n')) >= 0) {
+					handleLine(buffer.substring(0, nl));
+					buffer = buffer.substring(nl + 1);
+				}
+			});
+			child.stderr!.setEncoding('utf8');
+			child.stderr!.on('data', (chunk: string) => (stderr += chunk));
+			child.on('error', (e) => reject(new Error(`Could not start ${s.name} (${s.file}): ${e.message}`)));
+			child.on('close', (code) => {
+				handleLine(buffer);
+				if (cancelled) {
+					reject(new Error('Cancelled.'));
+					return;
+				}
+				try {
+					resolve(finish(code, stderr));
+				} catch (e) {
+					reject(e);
+				}
+			});
+			child.stdin!.end(s.prompt);
+		});
+
+	const result = spec.then(run).finally(() => cleanup?.().catch(() => undefined));
+	return {
+		result,
+		cancel: () => {
+			cancelled = true;
+			child?.kill();
+		}
+	};
+}
+
+/** Launches the agent CLI with structured output and streams its progress. */
 export function runAgent(options: AgentOptions): AgentRun {
+	const file = options.paths[options.agent];
+	if (!file) {
+		const hint = options.agent === 'codex' ? 'Install the Codex app or CLI, or set explainYourself.codexPath.' : 'Install Claude Code, or set explainYourself.claudePath.';
+		return { result: Promise.reject(new Error(`${AGENT_NAMES[options.agent]} was not found. ${hint}`)), cancel: () => undefined };
+	}
+	return options.agent === 'codex' ? runCodex(file, options) : runClaude(file, options);
+}
+
+/** Launches `claude -p`. */
+function runClaude(file: string, options: AgentOptions): AgentRun {
+	const codexSessions = codexSessionsDir();
 	const args = [
 		'-p',
 		'--output-format',
@@ -122,7 +253,9 @@ export function runAgent(options: AgentOptions): AgentRun {
 		'Edit,Write,NotebookEdit',
 		'--add-dir',
 		options.repoRoot,
-		claudeProjectsDir(options.configDir)
+		claudeProjectsDir(options.configDir),
+		// Codex transcripts the prompt may point to.
+		...(existsSync(codexSessions) ? [codexSessions] : [])
 	];
 	if (options.model) {
 		args.push('--model', options.model);
@@ -138,100 +271,75 @@ export function runAgent(options: AgentOptions): AgentRun {
 		args.push('--name', REVIEW_SESSION_NAME);
 	}
 
-	let child: ChildProcess | null = null;
-	let cancelled = false;
+	const env: NodeJS.ProcessEnv = { ...process.env, ...options.env };
+	if (options.configDir) {
+		env.CLAUDE_CONFIG_DIR = options.configDir;
+	}
 
-	const result = new Promise<AgentResult>((resolve, reject) => {
-		const useShell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(options.claudePath);
-		const env: NodeJS.ProcessEnv = { ...process.env, ...options.env };
-		if (options.configDir) {
-			env.CLAUDE_CONFIG_DIR = options.configDir;
-		}
-		child = spawn(options.claudePath, args, { cwd: options.cwd, windowsHide: true, shell: useShell, env });
-
-		let buffer = '';
-		let stderr = '';
-		let final: Record<string, unknown> | null = null;
-		let model: string | undefined;
-
-		const handleLine = (line: string) => {
-			if (!line.trim()) {
-				return;
-			}
-			let event: Record<string, unknown>;
-			try {
-				event = JSON.parse(line);
-			} catch {
-				return;
-			}
-
-			if (event.type === 'system' && event.subtype === 'init' && typeof event.model === 'string') {
-				model = event.model;
-				return;
-			}
-			if (event.type === 'result') {
-				final = event;
-				return;
-			}
-
-			if (event.type === 'assistant') {
-				const content = (event.message as { content?: unknown[] } | undefined)?.content ?? [];
-				for (const c of content as Record<string, unknown>[]) {
-					if (c.type === 'tool_use') {
-						options.onProgress?.({ kind: 'tool', message: describeTool(String(c.name), (c.input ?? {}) as Record<string, unknown>) });
-					} else if (c.type === 'text' && typeof c.text === 'string' && c.text.trim()) {
-						options.onProgress?.({ kind: 'text', message: c.text.trim() });
-					}
+	let final: Record<string, unknown> | null = null;
+	let model: string | undefined;
+	const onEvent = (event: Record<string, unknown>) => {
+		if (event.type === 'system' && event.subtype === 'init' && typeof event.model === 'string') {
+			model = event.model;
+		} else if (event.type === 'result') {
+			final = event;
+		} else if (event.type === 'assistant') {
+			const content = (event.message as { content?: unknown[] } | undefined)?.content ?? [];
+			for (const c of content as Record<string, unknown>[]) {
+				if (c.type === 'tool_use') {
+					options.onProgress?.({ kind: 'tool', message: describeTool(String(c.name), (c.input ?? {}) as Record<string, unknown>) });
+				} else if (c.type === 'text' && typeof c.text === 'string' && c.text.trim()) {
+					options.onProgress?.({ kind: 'text', message: c.text.trim() });
 				}
 			}
-		};
-
-		child.stdout!.setEncoding('utf8');
-		child.stdout!.on('data', (chunk: string) => {
-			buffer += chunk;
-			let nl: number;
-			while ((nl = buffer.indexOf('\n')) >= 0) {
-				handleLine(buffer.substring(0, nl));
-				buffer = buffer.substring(nl + 1);
-			}
-		});
-		child.stderr!.setEncoding('utf8');
-		child.stderr!.on('data', (chunk: string) => (stderr += chunk));
-		child.on('error', (e) => reject(new Error(`Could not start Claude (${options.claudePath}): ${e.message}`)));
-		child.on('close', (code) => {
-			handleLine(buffer);
-			if (cancelled) {
-				reject(new Error('Cancelled.'));
-				return;
-			}
-
-			const r = final as Record<string, unknown> | null;
-			if (!r || r.is_error) {
-				const detail = (r && (r.result || r.subtype)) || stderr.trim() || `exit code ${code}`;
-				reject(new Error(`Claude failed: ${String(detail)}`));
-				return;
-			}
-
-			let output = r.structured_output;
-			if (output === undefined && typeof r.result === 'string') {
-				try {
-					output = JSON.parse(r.result);
-				} catch {
-					reject(new Error('Claude returned no structured output.'));
-					return;
-				}
-			}
-			resolve({ output, sessionId: r.session_id as string | undefined, costUsd: runCost(r, !!options.resumeSessionId), model });
-		});
-
-		child.stdin!.end(options.prompt);
-	});
-
-	return {
-		result,
-		cancel: () => {
-			cancelled = true;
-			child?.kill();
 		}
 	};
+	const finish = (code: number | null, stderr: string): AgentResult => {
+		const r = final as Record<string, unknown> | null;
+		if (!r || r.is_error) {
+			const detail = (r && (r.result || r.subtype)) || stderr.trim() || `exit code ${code}`;
+			throw new Error(`Claude failed: ${String(detail)}`);
+		}
+		let output = r.structured_output;
+		if (output === undefined && typeof r.result === 'string') {
+			try {
+				output = JSON.parse(r.result);
+			} catch {
+				throw new Error('Claude returned no structured output.');
+			}
+		}
+		return { output, sessionId: r.session_id as string | undefined, costUsd: runCost(r, !!options.resumeSessionId), model };
+	};
+	return streamProcess(Promise.resolve({ name: 'Claude', file, args, cwd: options.cwd, env, prompt: options.prompt }), onEvent, finish);
+}
+
+/** What Codex printed on stderr, without its log lines and notices. */
+function codexErrors(stderr: string): string {
+	return stderr
+		.split(/\r?\n/)
+		.filter((l) => l.trim() && !/^\d{4}-\d\d-\d\dT\S+\s+(?:TRACE|DEBUG|INFO|WARN)\b/.test(l) && !/^Reading (?:additional )?(?:input|prompt) from stdin/i.test(l))
+		.join('\n')
+		.trim();
+}
+
+/**
+ * Launches `codex exec`. Codex reports no cost: it bills the subscription. Without a model, it runs the model of
+ * the user's Codex config, or of the session it continues.
+ */
+function runCodex(file: string, options: AgentOptions): AgentRun {
+	const stream = new CodexStream(options.onProgress);
+	const schemaFile = path.join(os.tmpdir(), `explainyourself-schema-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.json`);
+	const spec = (async (): Promise<ProcessSpec> => {
+		await fs.writeFile(schemaFile, JSON.stringify(strictSchema(options.schema ?? OUTPUT_SCHEMA)));
+		const args = await codexRunArgs(file, options.cwd, { model: options.model, resumeSessionId: options.resumeSessionId, fork: options.fork, schemaFile });
+		return { name: 'Codex', file, args, cwd: options.cwd, env: { ...process.env, ...options.env }, prompt: options.prompt };
+	})();
+	const finish = (code: number | null, stderr: string): AgentResult => {
+		if (stream.error === undefined && stream.answer === undefined) {
+			throw new Error(`Codex failed: ${codexErrors(stderr) || `exit code ${code}`}`);
+		}
+		const model = options.model && options.model !== CODEX_DEFAULT_MODEL ? options.model : undefined;
+		return { output: stream.output(), sessionId: stream.sessionId, model };
+	};
+	return streamProcess(spec, (e) => stream.handle(e), finish, () => fs.unlink(schemaFile));
 }

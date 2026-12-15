@@ -2,7 +2,7 @@
   "name": "explain-yourself",
   "displayName": "Explain Yourself: AI Code Review Assistant",
   "description": "AI-assisted code review helper tool: Claude explains your uncommitted changes category by category and flags code smells, and you stage hunks and lines as you accept them.",
-  "version": "0.1.29",
+  "version": "0.1.33",
   "publisher": "MarkoPintera",
   "license": "MIT",
   "repository": {
@@ -178,7 +178,7 @@
       },
       {
         "command": "explainYourself.generateFromSession",
-        "title": "Generate Review from a Claude Session…",
+        "title": "Generate Review from a Coding Session…",
         "category": "ExplainYourself"
       },
       {
@@ -208,7 +208,7 @@
       },
       {
         "command": "explainYourself.showPrompt",
-        "title": "Show Last Prompt Sent to Claude",
+        "title": "Show Last Prompt Sent to the Agent",
         "category": "ExplainYourself"
       },
       {
@@ -286,13 +286,13 @@
       },
       {
         "command": "explainYourself.account",
-        "title": "Claude Account…",
+        "title": "Claude / Codex Account…",
         "category": "ExplainYourself",
         "icon": "$(account)"
       },
       {
         "command": "explainYourself.signIn",
-        "title": "Sign in to Claude",
+        "title": "Sign in to Claude or Codex",
         "category": "ExplainYourself"
       },
       {
@@ -333,6 +333,11 @@
       {
         "command": "explainYourself.setModel",
         "title": "Set Review Model",
+        "category": "ExplainYourself"
+      },
+      {
+        "command": "explainYourself.setNewAgent",
+        "title": "Set Agent for New Reviews",
         "category": "ExplainYourself"
       }
     ],
@@ -384,6 +389,10 @@
         },
         {
           "command": "explainYourself.setModel",
+          "when": "false"
+        },
+        {
+          "command": "explainYourself.setNewAgent",
           "when": "false"
         },
         {
@@ -616,6 +625,11 @@
           "default": "",
           "description": "Path to the claude executable. Empty: search PATH and the default install locations."
         },
+        "explainYourself.codexPath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the codex executable. Empty: the newest of the codex on PATH and the one in the Codex app."
+        },
         "explainYourself.gitPath": {
           "type": "string",
           "default": "",
@@ -640,17 +654,35 @@
         "explainYourself.model": {
           "type": "string",
           "default": "claude-sonnet-5-5",
-          "description": "Model for review generation and updates, for example \"claude-sonnet-5-5\", \"sonnet\" or \"opus\". Empty: the Claude Code default."
+          "description": "Claude model for reviews that run in Claude Code: those that fork or continue a Claude Code session, and new reviews when explainYourself.newAgent is claude. For example \"claude-sonnet-5-5\" or \"opus\". Empty: the Claude Code default."
+        },
+        "explainYourself.codexModel": {
+          "type": "string",
+          "default": "",
+          "description": "Codex model for reviews that run in Codex: those that fork or continue a Codex session, and new reviews when explainYourself.newAgent is codex. For example \"gpt-6.3-astra\". Empty: the model of your Codex config."
+        },
+        "explainYourself.newAgent": {
+          "type": "string",
+          "enum": [
+            "claude",
+            "codex"
+          ],
+          "enumDescriptions": [
+            "Claude Code",
+            "Codex"
+          ],
+          "default": "claude",
+          "description": "Agent for reviews that continue no session: a new agent, or no session wrote the changes. Reviews that fork a session run in that session's agent, and updates in the review's."
         },
         "explainYourself.sessionSearchDays": {
           "type": "number",
           "default": 14,
-          "description": "How many days of Claude Code session transcripts to search for the session that wrote the changes."
+          "description": "How many days of Claude Code and Codex session transcripts to search for the session that wrote the changes."
         },
         "explainYourself.askForSession": {
           "type": "boolean",
           "default": true,
-          "description": "Before generating a review, choose which Claude session to fork, or a new agent. The sessions that wrote the most of the uncommitted lines come first. When off, that session is forked without asking, or a new agent starts when no session wrote any of them."
+          "description": "Before generating a review, choose which coding session writes it, or a new agent. The sessions that wrote the most of the uncommitted lines come first. Each session is forked by its own agent, Claude Code or Codex, with that agent's model. When off, the best session is used without asking, or a new agent starts when no session wrote any of the lines."
         },
         "explainYourself.diffAlgorithm": {
           "type": "string",

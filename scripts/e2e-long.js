@@ -2,6 +2,7 @@
 // scratch repository with a long function changed only at its top and bottom, and a long new function. Prints
 // the sections with their height in the diff, and whether the follow-up pass had to split any.
 // Usage: node scripts/e2e-long.js [model]
+const { agentModels, agentPaths } = require('./agent-paths');
 const { execFileSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
@@ -80,8 +81,8 @@ fs.writeFileSync(
 	const started = Date.now();
 	const status = [];
 	const { review, warnings } = await generateReview(repo, {
-		claudePath: process.env.CLAUDE_PATH || 'claude',
-		model,
+		paths: await agentPaths(),
+		...agentModels(model),
 		source: { kind: 'fresh' },
 		sessionMaxAgeDays: 1,
 		onProgress: (p) => {

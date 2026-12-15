@@ -71,7 +71,7 @@
 		'<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M7.13 1.5a1 1 0 0 1 1.74 0l6.5 11.5A1 1 0 0 1 14.5 14.5h-13a1 1 0 0 1-.87-1.5zM8 5a.75.75 0 0 0-.75.75v3.5a.75.75 0 0 0 1.5 0v-3.5A.75.75 0 0 0 8 5zm0 7.5a.9.9 0 1 0 0-1.8.9.9 0 0 0 0 1.8z"/></svg>';
 
 	/** "claude-sonnet-5-5" or "claude-opus-4-1-20250805" -> "Sonnet 5.5" / "Opus 4.1"; other names stay as they are. */
-	/** Models offered for the review, as [id, name]; an empty id leaves the choice to Claude Code. */
+	/** Claude models offered for the review, as [id, name]; an empty id leaves the choice to Claude Code. */
 	const MODELS = [
 		['claude-sonnet-5-5', 'Sonnet 5.5'],
 		['claude-opus-5-5', 'Opus 5.5'],
@@ -80,9 +80,17 @@
 		['', 'Claude Code default']
 	];
 
+	/** Codex models from Codex's model catalog, as [id, name], with the Codex default; empty without the Codex CLI. */
+	function codexModels() {
+		return state?.codex?.installed ? [...(state.codex.models ?? []), ['', 'Codex default']] : [];
+	}
+
 	function modelName(id) {
 		const m = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/.exec(id);
-		return m ? `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? `.${m[3]}` : ''}` : id;
+		if (m) {
+			return `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? `.${m[3]}` : ''}`;
+		}
+		return (state?.codex?.models ?? []).find(([c]) => c === id)?.[1] ?? id;
 	}
 
 	/** Labels for staging; for a Perforce changelist, staging marks changes as reviewed. */
@@ -123,13 +131,24 @@
 		}
 
 		const acc = s.account;
+		const codex = s.codex ?? {};
 		const profile = acc.profile ? `<span title="Claude profile folder: ${esc(acc.configDir)}">${esc(acc.profile)} profile</span>` : '';
 		const who = acc.email ?? (acc.plan ? `${acc.plan.charAt(0).toUpperCase()}${acc.plan.slice(1)} plan` : 'signed in');
-		const accountLine = !acc.installed
-			? `<span class="warn">Claude Code CLI not found.</span> <a data-cmd="explainYourself.account">Install / configure</a>`
+		// One entry per agent that is installed: reviews run in Claude Code or Codex, depending on their session.
+		const claudePart = !acc.installed
+			? ''
 			: !acc.loggedIn
-				? `<span class="warn">Not signed in to Claude${profile ? ` (${profile})` : ''}.</span> <a data-cmd="explainYourself.signIn">Sign in</a>`
-				: `Claude: ${esc(who)}${profile ? ` · ${profile}` : ''} <a data-cmd="explainYourself.account">Account</a>`;
+				? `<span class="warn">Claude${profile ? ` (${profile})` : ''}: not signed in.</span> <a data-cmd="explainYourself.signIn" data-arg="claude">Sign in</a>`
+				: `Claude: ${esc(who)}${profile ? ` · ${profile}` : ''}`;
+		const codexPart = !codex.installed
+			? ''
+			: !codex.loggedIn
+				? `<span class="warn">Codex: not signed in.</span> <a data-cmd="explainYourself.signIn" data-arg="codex">Sign in</a>`
+				: `Codex: ${esc(codex.who ?? 'signed in')}`;
+		const accountLine =
+			claudePart || codexPart
+				? `${[claudePart, codexPart].filter(Boolean).join('<br>')} <a data-cmd="explainYourself.account">Accounts</a>`
+				: `<span class="warn">Neither Claude Code nor Codex was found.</span> <a data-cmd="explainYourself.account">Install / configure</a>`;
 
 		const running = s.generation?.running;
 		const r = s.review;
@@ -145,15 +164,40 @@
 		// Review options: a ▾ next to the main button opens the model choice and a checklist of the submodules to review.
 		const subs = s.repo.submodules ?? [];
 		const chosen = subs.filter((m) => m.selected);
+		// One model per agent: a review runs in the agent of the session it continues, with that agent's model.
 		const model = s.model ?? '';
-		const models = MODELS.some(([id]) => id === model) ? MODELS : [...MODELS, [model, modelName(model)]];
+		const codexModel = s.codexModel ?? '';
+		const codexList = codexModels();
+		const options = (list, value) =>
+			[...list, ...(list.some(([id]) => id === value) ? [] : [[value, modelName(value)]])]
+				.map(([id, name]) => `<option value="${esc(id)}" ${id === value ? 'selected' : ''}>${esc(name)}</option>`)
+				.join('');
+		const disabled = running ? 'disabled' : '';
+		const modelRows = [
+			`<label class="model-row"><span class="muted small">Claude</span>
+				<select data-model="claude" ${disabled} title="Model for reviews that fork or continue a Claude Code session">${options(MODELS, model)}</select></label>`,
+			codexList.length
+				? `<label class="model-row"><span class="muted small">Codex</span>
+				<select data-model="codex" ${disabled} title="Model for reviews that fork or continue a Codex session">${options(codexList, codexModel)}</select></label>`
+				: '',
+			codexList.length && acc.installed
+				? `<label class="model-row"><span class="muted small">New agents</span>
+				<select data-new-agent ${disabled} title="Agent for reviews that continue no session">
+					<option value="claude" ${s.newAgent === 'claude' ? 'selected' : ''}>Claude Code</option>
+					<option value="codex" ${s.newAgent === 'codex' ? 'selected' : ''}>Codex</option>
+				</select></label>`
+				: ''
+		].join('');
+		const modelSummary = [
+			acc.installed ? (model ? modelName(model) : 'Claude Code default model') : '',
+			codexList.length ? (codexModel ? modelName(codexModel) : 'Codex default model') : ''
+		]
+			.filter(Boolean)
+			.join(' · ');
 		const arrow = `<button class="arrow ${subsOpen ? 'open' : ''}" data-toggle-subs title="Model${subs.length ? ' and submodules' : ''} for the review">▾</button>`;
 		const subList = subsOpen
 			? `<div class="submodules">
-				<label class="model-row"><span class="muted small">Model</span>
-					<select data-model ${running ? 'disabled' : ''} title="Model for generating, updating and explaining the review">
-						${models.map(([id, name]) => `<option value="${esc(id)}" ${id === model ? 'selected' : ''}>${esc(name)}</option>`).join('')}
-					</select></label>
+				${modelRows}
 				${
 					subs.length
 						? `<div class="muted small">Submodules to include in the review:</div>
@@ -167,7 +211,7 @@
 						: ''
 				}
 			</div>`
-			: `<div class="muted small sub-summary">${esc(model ? modelName(model) : 'Claude Code default model')}${chosen.length ? ` · includes ${chosen.map((m) => esc(m.path)).join(', ')}` : ''}</div>`;
+			: `<div class="muted small sub-summary">${esc(modelSummary)}${chosen.length ? ` · includes ${chosen.map((m) => esc(m.path)).join(', ')}` : ''}</div>`;
 
 		const repoLine = p4
 			? `<div class="repo" title="${esc(s.repo.root)}"><b>${p4.change === 'default' ? 'Default changelist' : `CL ${esc(p4.change)}`}</b> <span class="muted">· ${esc(p4.client)}</span> <a data-cmd="explainYourself.openP4Changelist" title="Review another changelist">Change…</a></div>
@@ -216,13 +260,14 @@
 		if (!r) {
 			parts.push(`<p class="muted">No review yet. ${s.repo.changes} changed file(s). Generate a review to group the changes into categories with summaries, or ${w.direct} directly from the Changes view.</p>`);
 		} else {
-			const src = r.source.kind === 'session' ? 'forked coding session' : r.source.kind === 'skill' ? 'Claude session (/explain-yourself)' : 'new agent';
+			const agentName = r.source.agent === 'codex' ? 'Codex' : 'Claude';
+			const src = r.source.kind === 'session' ? `forked ${agentName} session` : r.source.kind === 'skill' ? 'Claude session (/explain-yourself)' : `new ${agentName} agent`;
 			// Runs on a resumed or forked session report an estimated cost; see runCost() in agent.ts.
 			const approxCost = r.source.kind === 'session' || !!r.updatedAt;
 			const when = r.updatedAt ? `updated ${new Date(r.updatedAt).toLocaleString()}` : `generated ${new Date(r.generatedAt).toLocaleString()}`;
 			parts.push(`<div class="overview">
 				${r.title ? `<h2 class="review-title">${inline(r.title)}</h2>` : ''}
-				<div class="muted small">${when} by ${src}${r.source.model ? ` using <span title="${esc(r.source.model)}">${esc(modelName(r.source.model))}</span>` : ''}${r.source.costUsd ? ` · ${approxCost ? '≈' : ''}$${r.source.costUsd.toFixed(2)}` : ''} · <a data-cmd="explainYourself.showPrompt" title="Open the last prompt sent to Claude">Prompt</a> · <a data-cmd="explainYourself.editReviewRules" title="Edit the rules the review checks the code against">Rules</a></div>
+				<div class="muted small">${when} by ${src}${r.source.model ? ` using <span title="${esc(r.source.model)}">${esc(modelName(r.source.model))}</span>` : ''}${r.source.costUsd ? ` · ${approxCost ? '≈' : ''}$${r.source.costUsd.toFixed(2)}` : ''} · <a data-cmd="explainYourself.showPrompt" title="Open the last prompt sent to the agent">Prompt</a> · <a data-cmd="explainYourself.editReviewRules" title="Edit the rules the review checks the code against">Rules</a></div>
 				${r.stale.length ? `<details class="stale small"><summary><span class="warn">${r.stale.length === 1 ? '1 file changed' : `${r.stale.length} files changed`} since the review.</span> Update review re-reviews ${r.stale.length === 1 ? 'it' : 'them'}.</summary>${r.stale.map((f) => `<div class="stale-file">${esc(f)}</div>`).join('')}</details>` : ''}
 				${md(r.overview)}
 			</div>`);
@@ -352,7 +397,8 @@
 		root.querySelectorAll('[data-cmd]').forEach((b) =>
 			b.addEventListener('click', (e) => {
 				e.preventDefault();
-				run(/** @type {HTMLElement} */ (b).dataset.cmd);
+				const { cmd, arg } = /** @type {HTMLElement} */ (b).dataset;
+				run(cmd, ...(arg ? [arg] : []));
 			})
 		);
 		root.querySelectorAll('[data-toggle-subs]').forEach((b) =>
@@ -361,7 +407,13 @@
 				render();
 			})
 		);
-		root.querySelector('[data-model]')?.addEventListener('change', (e) => run('explainYourself.setModel', /** @type {HTMLSelectElement} */ (e.target).value));
+		root.querySelectorAll('[data-model]').forEach((el) =>
+			el.addEventListener('change', (e) => {
+				const select = /** @type {HTMLSelectElement} */ (e.target);
+				run('explainYourself.setModel', select.dataset.model, select.value);
+			})
+		);
+		root.querySelector('[data-new-agent]')?.addEventListener('change', (e) => run('explainYourself.setNewAgent', /** @type {HTMLSelectElement} */ (e.target).value));
 		root.querySelectorAll('[data-sub]').forEach((b) =>
 			b.addEventListener('change', () => {
 				const paths = [...root.querySelectorAll('[data-sub]')]

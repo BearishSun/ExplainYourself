@@ -6,6 +6,8 @@ Details of every feature. The [README](../README.md) has the short version.
 
 The status bar entry **Claude** shows the Claude account in use, and the Review panel shows it with its profile ("default", or "work" for `~/.claude-work`; see [Where the context comes from](#where-the-context-comes-from)). Click it, or the account icon in the Review view title bar, to install the Claude Code CLI or to sign in with your Claude subscription (`claude auth login --claudeai` runs in a terminal).
 
+The entry also shows Codex (see [Codex](#codex)) when its CLI is installed, and its menu signs in and out of each agent separately (`codex login` for Codex).
+
 On first start the extension asks to enable `diffEditor.codeLens`. VS Code hides CodeLenses in diff editors unless that setting is on, and the **Stage hunk** buttons are CodeLenses.
 
 Diffs open in VS Code's own diff editor, so syntax highlighting, editing, and VSCodeVim keep working.
@@ -122,7 +124,7 @@ Picking a changelist removes the data of changelists that are no longer pending,
 
 ## Where the context comes from
 
-The review is written for a reviewer who has never seen the code. Claude gets the most context from the session that wrote the code. **Generate review** searches recent Claude Code transcripts (`~/.claude/projects`, or the projects of the repository's profile, see below) for the sessions that wrote the uncommitted code, and asks which one to fork (`claude -p --resume <id> --fork-session`), so the reviewer agent inherits the whole conversation. The original session is not modified. A session ranks by how many of the added lines it wrote, not by how often it touched the files, so a session whose edits are long committed ranks last. Edits of the session's subagents count too, and so do lines it wrote outside the repository, such as a draft copied in later or a script that generates the code. The list ends with **New agent**: it starts without a session, receives the matching transcripts, and greps them for intent and requirements. Turn off `explainYourself.askForSession` to skip the question: the best match is forked when it wrote any of the lines, otherwise a new agent starts.
+The review is written for a reviewer who has never seen the code. The agent gets the most context from the session that wrote the code. **Generate review** searches recent Claude Code transcripts (`~/.claude/projects`, or the projects of the repository's profile, see below) and Codex transcripts (see [Codex](#codex)) for the sessions that wrote the uncommitted code, and asks which one to fork (`claude -p --resume <id> --fork-session`), so the reviewer agent inherits the whole conversation. The original session is not modified. A session ranks by how many of the added lines it wrote, not by how often it touched the files, so a session whose edits are long committed ranks last. Edits of the session's subagents count too, and so do lines it wrote outside the repository, such as a draft copied in later or a script that generates the code. The list ends with **New agent**: it starts without a session, receives the matching transcripts, and greps them for intent and requirements. Turn off `explainYourself.askForSession` to skip the question: the best match is forked when it wrote any of the lines, otherwise a new agent starts.
 
 Sections are kept short enough to read without scrolling: the agent is asked for at most 50 lines per section, counting removed lines shown between them. It splits a long function into parts, and gives changes that are far apart sections of their own instead of one section stretched over the unchanged code between them. Sections of removed code only, and code that cannot be split, such as one long table, may be longer.
 
@@ -130,20 +132,37 @@ After the agent returns the review, the extension checks that its sections cover
 
 With several Claude Code profiles, such as a work account in `~/.claude-work`, a repository names its profile in `.claude/profile`: a file containing `work` selects `~/.claude-work`, and in general `<name>` selects `~/.claude-<name>`. Without the file, or when that folder does not exist, the default profile is used (`CLAUDE_CONFIG_DIR`, or `~/.claude`). The extension then searches that profile's transcripts, runs every review agent in it (so a forked session continues under the same account), shows its account and profile name in the status bar and the Review panel, and installs `/explain-yourself` there.
 
-Review agents use Sonnet 5.5 (`claude-sonnet-5-5`) unless `explainYourself.model` says otherwise; choose the model under **▾** next to **Generate review** or **Update review**. Below the buttons, the panel shows the chosen model. The panel shows the model and the cost of the review. Runs that resume or fork a session report the session's whole cost, so for those the extension estimates the run's share from its token counts and shows it with ≈.
+Claude review agents use Sonnet 5.5 (`claude-sonnet-5-5`) unless `explainYourself.model` says otherwise, and Codex agents the model of `explainYourself.codexModel`; choose both under **▾** next to **Generate review** or **Update review**. Below the buttons, the panel shows the chosen models. With the review, it shows the agent and model that wrote it, and the cost. Runs that resume or fork a session report the session's whole cost, so for those the extension estimates the run's share from its token counts and shows it with ≈.
 
-Agents run read-only: `Read`, `Grep`, `Glob`, and read-only git commands. The review is stored in `.git/explainyourself/review.json`, next to the annotated diff the agent reads (`changes.txt`) and the last prompt sent to Claude (`prompt.md`; open it with the **Prompt** link in the panel or **ExplainYourself: Show Last Prompt Sent to Claude**).
+Agents run read-only: `Read`, `Grep`, `Glob`, and read-only git commands (Codex agents: its read-only sandbox). The review is stored in `.git/explainyourself/review.json`, next to the annotated diff the agent reads (`changes.txt`) and the last prompt sent to the agent (`prompt.md`; open it with the **Prompt** link in the panel or **ExplainYourself: Show Last Prompt Sent to the Agent**).
+
+## Codex
+
+Reviews run in Claude Code or Codex, and each has its own model: `explainYourself.model` for Claude, `explainYourself.codexModel` for Codex (empty: the model of your Codex config). Pick both under **▾** next to **Generate review**; the Codex list is the catalog of Codex's own model picker. The session decides the agent, so working in both needs no switching:
+
+- **Sessions.** The session search covers Codex sessions too (`~/.codex/sessions`, or `$CODEX_HOME/sessions`), ranked together with the Claude Code sessions by the uncommitted lines they wrote. Each session is forked by its own agent with that agent's model: a Codex session with `codex exec fork`, a Claude Code session with `claude --resume --fork-session`. A session that cannot be forked, because its CLI is missing or the folder it ran in is gone, is read by a new agent instead.
+- **New agents.** The session list offers a new Claude Code agent and a new Codex agent. `explainYourself.newAgent` (**New agents** under **▾**) picks the agent when nothing asks: **Generate Fresh Review**, and generation without the question when no session wrote the changes.
+- **Updates.** **Update review**, **Elaborate** and the follow-up pass continue the review's own session in its agent (`codex exec resume` for Codex). If that agent's CLI is gone, the other agent updates the review from the review file.
+- **Read-only.** Codex has no list of allowed tools, so the agent runs in Codex's read-only sandbox (`sandbox_mode=read-only`, no approval prompts), with your MCP servers and the features that reach outside the repository (apps, plugins, browsers, image generation, memories) turned off for the run.
+- **CLI.** The extension uses the newest Codex CLI it finds: `codex` on PATH, or the one inside the Codex app. Forking needs a recent CLI; the Codex app's is recent, an old npm install may not be. Set `explainYourself.codexPath` to pick one.
+- **Cost.** Codex reports no cost, so the panel shows none for Codex runs.
+- **Perforce.** In the read-only sandbox, `p4` may not see the settings stored with `p4 set`, so the agent may not be able to run p4 commands; the annotated diff still holds every change.
+
+Review sessions show up in Codex's session list, like Claude Code review sessions do in Claude Code's, and the session search leaves them out.
 
 ## Settings
 
 | Setting | Default | |
 | --- | --- | --- |
-| `explainYourself.model` | `claude-sonnet-5-5` | Model for review generation, updates and explanations, e.g. `opus`. Empty: the Claude Code default. Also under **▾** next to the Generate button. |
+| `explainYourself.model` | `claude-sonnet-5-5` | Claude model for reviews that run in Claude Code, e.g. `opus`. Empty: the Claude Code default. Also under **▾** next to the Generate button. |
+| `explainYourself.codexModel` | (Codex config) | Codex model for reviews that run in Codex, e.g. `gpt-6.3-astra`. |
+| `explainYourself.newAgent` | `claude` | Agent for reviews that continue no session: `claude` or `codex`. |
 | `explainYourself.claudePath` | (auto) | Path to `claude`. |
+| `explainYourself.codexPath` | (auto) | Path to `codex`. Empty: the newest of `codex` on PATH and the Codex app's. |
 | `explainYourself.p4Path`, `p4Client` | (auto) | Path to `p4`, and the Perforce client workspace when p4's own settings should not decide. |
 | `explainYourself.p4RefreshSeconds` | 30 | How often an open changelist is checked for files that joined or left it. |
 | `explainYourself.sessionSearchDays` | 14 | How far back to search session transcripts. |
-| `explainYourself.askForSession` | on | Before generating a review, choose the session to fork, or a new agent. |
+| `explainYourself.askForSession` | on | Before generating a review, choose the session to fork, or a new Claude Code or Codex agent. |
 | `explainYourself.diffAlgorithm` | `histogram` | Diff algorithm for hunks. |
 | `explainYourself.showSummaries`, `summariesExpanded`, `codeLens` | on | Display options. |
 | `explainYourself.jumpToNextSection` | on | After staging a section, open the next section that still has unstaged changes. Its **Stage** button opens where the last one was, in the diff and in the panel, so repeated clicks stage one section after another. |
@@ -161,6 +180,7 @@ Line and hunk staging does not run `git apply`. The extension rebuilds the index
 npm test                   # unit tests against temporary git repositories
 npm run test:integration   # runs the extension in a separate VS Code instance with a throwaway profile
 node scripts/e2e-generate.js sonnet   # real review generation on a scratch repository (uses your Claude account)
+node scripts/e2e-long.js gpt-6-luna  # the same with a Codex model, in Codex (CODEX_PATH picks the CLI)
 ```
 
 `src/core` has no VS Code dependency: git access, diff parsing, staging, the session finder, the prompt, and the agent runner. `src/ui` holds the VS Code integration.

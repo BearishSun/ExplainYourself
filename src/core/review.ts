@@ -1,3 +1,4 @@
+import type { AgentKind } from './agent';
 import { createHash } from 'crypto';
 import { promises as fs } from 'fs';
 import * as path from 'path';
@@ -48,8 +49,10 @@ export type ReviewSourceKind = 'fresh' | 'session' | 'skill';
 
 export interface ReviewSource {
 	kind: ReviewSourceKind;
-	/** Claude Code session that wrote the changes, when known. */
+	/** Coding session that wrote the changes, when known. */
 	sessionId?: string;
+	/** CLI of the review agent; only it can resume the review session. Missing in reviews of Claude Code, written before Codex. */
+	agent?: AgentKind;
 	/** Session of the review agent itself; updates resume it. */
 	reviewSessionId?: string;
 	/** Directory the review agent ran in; resuming must use the same directory. */

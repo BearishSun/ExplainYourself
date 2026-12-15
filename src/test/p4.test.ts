@@ -14,6 +14,9 @@ import { claudeConfigDirFor, claudeProfileName, findSessions } from '../core/ses
 import { selectHunks, selectLines } from '../core/stager';
 import { Workspace } from '../core/workspace';
 
+// Session searches read this Codex home, never the user's.
+process.env.CODEX_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'explainyourself-codex-'));
+
 const lines = (...l: string[]) => l.map((x) => x + '\n').join('');
 const BASE = lines('a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j');
 
@@ -474,7 +477,7 @@ process.stdin.on('end', () => {
 	}
 
 	const configDir = path.join(dir, 'profile');
-	const run = runAgent({ claudePath, cwd: dir, repoRoot: dir, prompt: 'hi', schema: {}, configDir, shellTools: ['Bash(p4 describe:*)'], env: { P4CLIENT: 'test_client' } });
+	const run = runAgent({ agent: 'claude', paths: { claude: claudePath }, cwd: dir, repoRoot: dir, prompt: 'hi', schema: {}, configDir, shellTools: ['Bash(p4 describe:*)'], env: { P4CLIENT: 'test_client' } });
 	const { output } = await run.result;
 	const o = output as { configDir: string; client: string; argv: string };
 	assert.strictEqual(o.configDir, configDir);

@@ -1,4 +1,4 @@
-import { AgentProgress, AgentRun, runAgent } from './agent';
+import { AgentKind, AgentModels, AgentPaths, AgentProgress, AgentRun, availableAgent, isMissingSession, runAgent } from './agent';
 import { lines } from './anchors';
 import { decode } from './changes';
 import { FileDiff, LineRange } from './diff';
@@ -39,11 +39,13 @@ export interface ExplainRequest {
 }
 
 export interface ExplainOptions {
-	claudePath: string;
-	model?: string;
+	paths: AgentPaths;
+	models: AgentModels;
+	/** Agent to start when there is no review session to continue. */
+	newAgent: AgentKind;
 	repoRoot: string;
 	/** The review session to continue, when it still exists; otherwise a new agent starts. */
-	session?: { id: string; cwd: string };
+	session?: { id: string; cwd: string; agent: AgentKind };
 	agent?: AgentSetup;
 	terms?: VcsTerms;
 	onProgress?: (p: AgentProgress) => void;
@@ -128,14 +130,17 @@ export function buildExplainPrompt(request: ExplainRequest, resumed: boolean, te
 
 /** Asks the agent to explain a section in more detail. Continues the review session when it still exists. */
 export async function explainSection(request: ExplainRequest, options: ExplainOptions): Promise<Explanation> {
+	const session = options.session && options.paths[options.session.agent] ? options.session : undefined;
+	const kind = session?.agent ?? availableAgent(options.newAgent, options.paths);
 	const run = async (resume: boolean) => {
 		const agent = runAgent({
-			claudePath: options.claudePath,
-			cwd: resume ? options.session!.cwd : options.repoRoot,
+			agent: kind,
+			paths: options.paths,
+			cwd: resume ? session!.cwd : options.repoRoot,
 			repoRoot: options.repoRoot,
 			prompt: buildExplainPrompt(request, resume, options.terms),
-			model: options.model,
-			resumeSessionId: resume ? options.session!.id : undefined,
+			model: options.models[kind],
+			resumeSessionId: resume ? session!.id : undefined,
 			schema: EXPLAIN_SCHEMA,
 			...options.agent,
 			onProgress: options.onProgress
@@ -146,10 +151,10 @@ export async function explainSection(request: ExplainRequest, options: ExplainOp
 
 	let result;
 	try {
-		result = await run(!!options.session);
+		result = await run(!!session);
 	} catch (e) {
 		// The review session may have been deleted; a new agent can still explain from the code.
-		if (!options.session || !/No conversation found/i.test(e instanceof Error ? e.message : String(e))) {
+		if (!session || !isMissingSession(e)) {
 			throw e;
 		}
 		result = await run(false);

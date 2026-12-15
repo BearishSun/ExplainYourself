@@ -1,6 +1,7 @@
 // End-to-end check of the coverage repair pass, on a repository prepared by e2e-generate.js.
 // Removes some sections from the saved review, then lets the review session cover the lines again.
 // Usage: node scripts/e2e-repair.js <dir> [model]
+const { agentModels, agentPaths } = require('./agent-paths');
 const fs = require('fs');
 const path = require('path');
 const { Workspace } = require('../out/core/workspace.js');
@@ -32,8 +33,8 @@ const [dir, model = 'claude-sonnet-5-5'] = process.argv.slice(2);
 
 	const started = Date.now();
 	const { review: repaired, warnings } = await repairReview(repo, changes, { review, warnings: [] }, {
-		claudePath: process.env.CLAUDE_PATH || 'claude',
-		model,
+		paths: await agentPaths(),
+		...agentModels(model),
 		source: { kind: 'fresh' },
 		sessionMaxAgeDays: 1,
 		onProgress: (p) => console.log(`[${p.kind}] ${p.message.slice(0, 160).replace(/\n/g, ' ')}`)

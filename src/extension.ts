@@ -15,7 +15,8 @@ import { selectSections } from './core/stager';
 import { StatusEntry } from './core/status';
 import { vcsTerms } from './core/vcs';
 import { ChangesTree } from './ui/changesTree';
-import { ClaudeAccount } from './ui/claude';
+import { agentModels, ClaudeAccount, migrateModelSetting, newAgent } from './ui/claude';
+import { AGENT_NAMES, AgentKind } from './core/agent';
 import { ContentProvider, DiffController } from './ui/diffs';
 import { diffColorEnabled, ReviewView, setDiffColor } from './ui/reviewView';
 import { updateSkillIfInstalled, useInSession } from './ui/skill';
@@ -47,6 +48,7 @@ export interface ExplainYourselfApi {
 
 export async function activate(context: vscode.ExtensionContext): Promise<ExplainYourselfApi> {
 	setGitPath(config().get<string>('gitPath') || 'git');
+	await migrateModelSetting().catch((e) => log(`Could not move the Codex model setting: ${errorMessage(e)}`));
 	setP4Path(config().get<string>('p4Path') || 'p4');
 	const state = new AppState();
 	/** Claude profile of the open review, or of the first workspace folder while none is open. */
@@ -259,9 +261,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<Explai
 		vscode.window.setStatusBarMessage(label ? `ExplainYourself: redid "${label}"` : 'ExplainYourself: nothing to redo', 2500);
 	});
 
-	/** Asks which session to fork for the review: the sessions that edited the changes, best match first, or a new agent. */
-	const chooseSession = async (sessions: SessionCandidate[]): Promise<SessionCandidate | 'new' | undefined> => {
-		type Item = vscode.QuickPickItem & { choice?: SessionCandidate | 'new' };
+	/**
+	 * Asks which session writes the review: the sessions that edited the changes, best match first, or a new agent of
+	 * either kind. A session is forked by its own agent, with that agent's model; one that cannot be forked is read.
+	 */
+	const chooseSession = async (sessions: SessionCandidate[]): Promise<SessionCandidate | AgentKind | undefined> => {
+		const paths = account.paths;
+		const models = agentModels();
+		const modelOf = (a: AgentKind) => models[a] ?? `${AGENT_NAMES[a]} default model`;
+		type Item = vscode.QuickPickItem & { choice?: SessionCandidate | AgentKind };
 		const ago = (d: Date) => {
 			const minutes = Math.round((Date.now() - d.getTime()) / 60000);
 			return minutes < 60 ? `${minutes} min ago` : minutes < 48 * 60 ? `${Math.round(minutes / 60)} h ago` : `${Math.round(minutes / 1440)} days ago`;
@@ -269,7 +277,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Explai
 		const change = state.repo?.p4?.change;
 		const item = (s: SessionCandidate): Item => ({
 			label: s.title || s.sessionId,
-			description: `${s.mentionsChange && change ? `worked on CL ${change} · ` : ''}${
+			description: `${AGENT_NAMES[s.agent]}${paths[s.agent] && s.cwd && fs.existsSync(s.cwd) ? '' : ' (read by a new agent: cannot be forked here)'} · ${s.mentionsChange && change ? `worked on CL ${change} · ` : ''}${
 				s.writtenLines > 0 ? `wrote ${s.writtenLines} changed line(s)` : `none of its edits are ${change ? 'in the changelist' : 'uncommitted'}`
 			} · last edit ${ago(s.lastEdit ?? s.lastActive)}`,
 			detail: `${Object.keys(s.editedFiles).length} changed file(s): ${Object.keys(s.editedFiles).map((f) => f.split('/').pop()).slice(0, 6).join(', ')}`,
@@ -277,14 +285,28 @@ export async function activate(context: vscode.ExtensionContext): Promise<Explai
 		});
 		const writers = sessions.filter((s) => s.writtenLines > 0);
 		const others = sessions.filter((s) => s.writtenLines === 0);
-		const fresh: Item = { label: '$(add) New agent', description: 'without a session', detail: 'Reads the code, and the transcripts of the sessions below, for intent.', choice: 'new' };
+		// The agent for new reviews first; an agent whose CLI is missing is left out.
+		const preferred = newAgent();
+		const fresh: Item[] = ([preferred, preferred === 'claude' ? 'codex' : 'claude'] as AgentKind[])
+			.filter((a) => paths[a])
+			.map((a) => ({
+				label: `$(add) New ${AGENT_NAMES[a]} agent`,
+				description: `without a session · ${modelOf(a)}`,
+				detail: 'Reads the code, and the transcripts of the sessions below, for intent.',
+				choice: a
+			}));
 		const items: Item[] = [
 			...writers.map(item),
 			...(writers.length > 0 ? [{ label: '', kind: vscode.QuickPickItemKind.Separator }] : []),
-			fresh,
+			...fresh,
 			...(others.length > 0 ? [{ label: 'Edited these files earlier', kind: vscode.QuickPickItemKind.Separator }, ...others.slice(0, 10).map(item)] : [])
 		];
-		const pick = await vscode.window.showQuickPick(items, { title: 'Which Claude session should write the review?', placeHolder: 'The session is forked; the original is not changed.', matchOnDescription: true, matchOnDetail: true });
+		const pick = await vscode.window.showQuickPick(items, {
+			title: 'Which coding session should write the review?',
+			placeHolder: `The session is forked by its own agent (Claude: ${modelOf('claude')}, Codex: ${modelOf('codex')}); the original is not changed.`,
+			matchOnDescription: true,
+			matchOnDetail: true
+		});
 		return pick?.choice;
 	};
 
@@ -342,14 +364,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<Explai
 			return;
 		}
 		await account.refresh();
-		if (!account.status.installed || !account.claudePath) {
+		if (!account.anyInstalled) {
 			await account.showMenu();
 			return;
 		}
-		if (!account.status.loggedIn) {
-			const pick = await vscode.window.showWarningMessage('ExplainYourself: Claude is not signed in.', 'Sign in', 'Try anyway');
+		// The session decides the agent later; warn only when no agent is signed in.
+		if (!account.status.loggedIn && !account.codex.loggedIn) {
+			const pick = await vscode.window.showWarningMessage('ExplainYourself: neither Claude nor Codex is signed in.', 'Sign in', 'Try anyway');
 			if (pick === 'Sign in') {
-				account.signIn();
+				account.showMenu();
 				return;
 			}
 			if (pick !== 'Try anyway') {
@@ -357,7 +380,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Explai
 			}
 		}
 		vscode.commands.executeCommand('explainYourself.review.focus');
-		if (await state.generate(source, account.claudePath, ask ? chooseSession : undefined, chooseP4Base)) {
+		if (await state.generate(source, account.paths, ask ? chooseSession : undefined, chooseP4Base)) {
 			vscode.window.showInformationMessage('ExplainYourself: the review is up to date; no reviewed file changed.');
 		}
 		if (state.generation?.error) {
@@ -464,11 +487,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<Explai
 			return;
 		}
 		await account.refresh();
-		if (!account.status.installed || !account.claudePath) {
+		if (!account.anyInstalled) {
 			await account.showMenu();
 			return;
 		}
-		const claudePath = account.claudePath;
+		const paths = account.paths;
 		const { section } = found;
 		explaining = section.title;
 		try {
@@ -478,10 +501,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<Explai
 				{ location: vscode.ProgressLocation.Notification, title: `ExplainYourself: explaining "${section.title}" in more detail…`, cancellable: true },
 				(_progress, token) =>
 					explainSection(request, {
-						claudePath,
-						model: config().get<string>('model', 'claude-sonnet-5-5') || undefined,
+						paths,
+						models: agentModels(),
+						newAgent: newAgent(),
 						repoRoot: state.repo!.root,
-						session: source.reviewSessionId && source.reviewCwd && fs.existsSync(source.reviewCwd) ? { id: source.reviewSessionId, cwd: source.reviewCwd } : undefined,
+						session:
+							source.reviewSessionId && source.reviewCwd && fs.existsSync(source.reviewCwd)
+								? { id: source.reviewSessionId, cwd: source.reviewCwd, agent: source.agent ?? 'claude' }
+								: undefined,
 						agent: state.repo!.agent,
 						terms: vcsTerms(state.repo!.p4Info),
 						onStart: (run) => token.onCancellationRequested(() => run.cancel())
@@ -565,13 +592,19 @@ export async function activate(context: vscode.ExtensionContext): Promise<Explai
 			await config().update(key, value, vscode.ConfigurationTarget.Global);
 		}
 	});
-	register('explainYourself.setModel', (model: string) => config().update('model', model, vscode.ConfigurationTarget.Global));
+	// The model of one agent: `model` holds Claude's, `codexModel` Codex's. A single argument is Claude's model.
+	register('explainYourself.setModel', (agentOrModel: string, model?: string) =>
+		model === undefined
+			? config().update('model', agentOrModel, vscode.ConfigurationTarget.Global)
+			: config().update(agentOrModel === 'codex' ? 'codexModel' : 'model', model, vscode.ConfigurationTarget.Global)
+	);
+	register('explainYourself.setNewAgent', (agent: AgentKind) => config().update('newAgent', agent, vscode.ConfigurationTarget.Global));
 	register('explainYourself.toggleInline', async () => {
 		const diffConfig = vscode.workspace.getConfiguration('diffEditor');
 		await diffConfig.update('renderSideBySide', !diffConfig.get('renderSideBySide', true), vscode.ConfigurationTarget.Global);
 	});
 	register('explainYourself.account', () => account.showMenu());
-	register('explainYourself.signIn', () => account.signIn());
+	register('explainYourself.signIn', (agent?: AgentKind) => account.signIn(agent === 'codex' || agent === 'claude' ? agent : undefined));
 
 	context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((e) => {
 		if (e.affectsConfiguration('explainYourself.gitPath')) {

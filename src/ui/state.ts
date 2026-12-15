@@ -1,7 +1,8 @@
+import { agentModels, newAgent } from './claude';
 import { promises as fs } from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { AgentProgress, AgentRun } from '../core/agent';
+import { AgentPaths, AgentProgress, AgentRun } from '../core/agent';
 import { LineMap } from '../core/anchors';
 import { loadFullDiff } from '../core/changes';
 import { Explanation, ExplainRequest, sectionListing } from '../core/explain';
@@ -508,7 +509,7 @@ export class AppState implements vscode.Disposable {
 	}
 
 	/** Generates or updates the review. Returns true when an update found nothing to re-review. */
-	async generate(source: GenerateSource, claudePath: string, chooseSession?: GenerateOptions['chooseSession'], chooseBase?: GenerateOptions['chooseBase']): Promise<boolean> {
+	async generate(source: GenerateSource, paths: AgentPaths, chooseSession?: GenerateOptions['chooseSession'], chooseBase?: GenerateOptions['chooseBase']): Promise<boolean> {
 		const repo = this.repo;
 		if (!repo || (this.generation && !this.generation.done)) {
 			return false;
@@ -519,10 +520,10 @@ export class AppState implements vscode.Disposable {
 		this.generation = state;
 		this.generationEmitter.fire();
 		try {
-			const model = config().get<string>('model', 'claude-sonnet-5-5') || undefined;
 			const result = await generateReview(repo, {
-				claudePath,
-				model,
+				paths,
+				models: agentModels(),
+				newAgent: newAgent(),
 				source,
 				sessionMaxAgeDays: config().get<number>('sessionSearchDays', 14),
 				onProgress: (p) => {

@@ -1,5 +1,6 @@
 // End-to-end check of review generation with a real `claude -p` run on a scratch repository.
 // Usage: node scripts/e2e-generate.js [model]
+const { agentModels, agentPaths } = require('./agent-paths');
 const { execFileSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
@@ -64,8 +65,8 @@ fs.copyFileSync(path.join(__dirname, 'e2e-fixtures', 'report.ts'), path.join(dir
 	const repo = await Workspace.open(dir);
 	const started = Date.now();
 	const { review, warnings } = await generateReview(repo, {
-		claudePath: process.env.CLAUDE_PATH || 'claude',
-		model,
+		paths: await agentPaths(),
+		...agentModels(model),
 		source: { kind: 'fresh' },
 		sessionMaxAgeDays: 1,
 		onProgress: (p) => console.log(`[${p.kind}] ${p.message.slice(0, 160).replace(/\n/g, ' ')}`)

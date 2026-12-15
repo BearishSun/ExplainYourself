@@ -1,5 +1,6 @@
 // End-to-end check of a review that includes a submodule, with a real `claude -p` run.
 // Usage: node scripts/e2e-submodule.js [model]
+const { agentModels, agentPaths } = require('./agent-paths');
 const { execFileSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
@@ -46,8 +47,8 @@ fs.writeFileSync(path.join(dir, 'main.ts'), "import { clamp } from './lib/clamp'
 	await ws.setSubmodules(['lib']);
 	const started = Date.now();
 	const { review, warnings } = await generateReview(ws, {
-		claudePath: process.env.CLAUDE_PATH || 'claude',
-		model,
+		paths: await agentPaths(),
+		...agentModels(model),
 		source: { kind: 'fresh' },
 		sessionMaxAgeDays: 1,
 		onProgress: (p) => p.kind !== 'text' && console.log(`[${p.kind}] ${p.message.slice(0, 120)}`)

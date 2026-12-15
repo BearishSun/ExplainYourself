@@ -36,13 +36,13 @@ pkg.contributes = {
 		cmd('explainYourself.generate', 'Generate Review', 'sparkle'),
 		cmd('explainYourself.updateReview', 'Update Review (Re-review Changed Files)', 'sync'),
 		cmd('explainYourself.settings', 'Display Settings…', 'settings-gear'),
-		cmd('explainYourself.generateFromSession', 'Generate Review from a Claude Session…'),
+		cmd('explainYourself.generateFromSession', 'Generate Review from a Coding Session…'),
 		cmd('explainYourself.generateFresh', 'Generate Review with a New Agent'),
 		cmd('explainYourself.useInSession', 'Generate Review from Inside a Claude Session (/explain-yourself)'),
 		cmd('explainYourself.cancelGeneration', 'Cancel Review Generation'),
 		cmd('explainYourself.selectSubmodules', 'Select Submodules to Review…'),
 		cmd('explainYourself.setSubmodules', 'Set Submodules to Review'),
-		cmd('explainYourself.showPrompt', 'Show Last Prompt Sent to Claude'),
+		cmd('explainYourself.showPrompt', 'Show Last Prompt Sent to the Agent'),
 		cmd('explainYourself.editReviewRules', 'Edit Review Rules'),
 		cmd('explainYourself.stageUncovered', 'Stage Changes Not Covered by the Review'),
 		cmd('explainYourself.stageSection', 'Stage Section', 'check'),
@@ -58,8 +58,8 @@ pkg.contributes = {
 		cmd('explainYourself.showAsDiff', 'Show as Diff', 'diff'),
 		cmd('explainYourself.goToRelated', 'Go to Related Section (Declaration ↔ Definition)', 'go-to-file'),
 		cmd('explainYourself.togglePlainCompare', 'Toggle Highlights in Old ↔ New Comparison', 'eye'),
-		cmd('explainYourself.account', 'Claude Account…', 'account'),
-		cmd('explainYourself.signIn', 'Sign in to Claude'),
+		cmd('explainYourself.account', 'Claude / Codex Account…', 'account'),
+		cmd('explainYourself.signIn', 'Sign in to Claude or Codex'),
 		cmd('explainYourself.openSection', 'Open Review Section'),
 		cmd('explainYourself.openDiff', 'Open Diff'),
 		cmd('explainYourself.openDiffAt', 'Open Diff at Line'),
@@ -67,10 +67,11 @@ pkg.contributes = {
 		cmd('explainYourself.unstageHunk', 'Unstage Hunk'),
 		cmd('explainYourself.stageCategory', 'Stage Category'),
 		cmd('explainYourself.setToggle', 'Set Highlight Toggle'),
-		cmd('explainYourself.setModel', 'Set Review Model')
+		cmd('explainYourself.setModel', 'Set Review Model'),
+		cmd('explainYourself.setNewAgent', 'Set Agent for New Reviews')
 	],
 	menus: {
-		commandPalette: ['generateFromSession', 'generateFresh', 'useInSession', 'compareSection', 'openSection','openDiff', 'openDiffAt', 'stageHunk', 'unstageHunk', 'stageCategory', 'setToggle', 'setModel', 'stageSection', 'stageSectionLabel', 'markSectionReviewed', 'revealSection', 'explainSection', 'stageFile', 'unstageFile', 'setSubmodules'].map(
+		commandPalette: ['generateFromSession', 'generateFresh', 'useInSession', 'compareSection', 'openSection','openDiff', 'openDiffAt', 'stageHunk', 'unstageHunk', 'stageCategory', 'setToggle', 'setModel', 'setNewAgent', 'stageSection', 'stageSectionLabel', 'markSectionReviewed', 'revealSection', 'explainSection', 'stageFile', 'unstageFile', 'setSubmodules'].map(
 			(c) => ({ command: `explainYourself.${c}`, when: 'false' })
 		),
 		'view/title': [
@@ -133,6 +134,7 @@ pkg.contributes = {
 		title: 'ExplainYourself',
 		properties: {
 			'explainYourself.claudePath': { type: 'string', default: '', description: 'Path to the claude executable. Empty: search PATH and the default install locations.' },
+			'explainYourself.codexPath': { type: 'string', default: '', description: 'Path to the codex executable. Empty: the newest of the codex on PATH and the one in the Codex app.' },
 			'explainYourself.gitPath': { type: 'string', default: '', description: 'Path to the git executable. Empty: use git from PATH.' },
 			'explainYourself.p4Path': { type: 'string', default: '', description: 'Path to the p4 executable. Empty: use p4 from PATH.' },
 			'explainYourself.p4Client': { type: 'string', default: '', description: "Perforce client workspace for reviewing changelists. Empty: p4's own settings (P4CLIENT, P4CONFIG, p4 set) decide." },
@@ -142,9 +144,11 @@ pkg.contributes = {
 				minimum: 5,
 				description: 'How often an open Perforce changelist is checked for files that joined or left it, or whose base revision changed.'
 			},
-			'explainYourself.model': { type: 'string', default: 'claude-sonnet-5-5', description: 'Model for review generation and updates, for example "claude-sonnet-5-5", "sonnet" or "opus". Empty: the Claude Code default.' },
-			'explainYourself.sessionSearchDays': { type: 'number', default: 14, description: 'How many days of Claude Code session transcripts to search for the session that wrote the changes.' },
-			'explainYourself.askForSession': { type: 'boolean', default: true, description: 'Before generating a review, choose which Claude session to fork, or a new agent. The sessions that wrote the most of the uncommitted lines come first. When off, that session is forked without asking, or a new agent starts when no session wrote any of them.' },
+			'explainYourself.model': { type: 'string', default: 'claude-sonnet-5-5', description: 'Claude model for reviews that run in Claude Code: those that fork or continue a Claude Code session, and new reviews when explainYourself.newAgent is claude. For example "claude-sonnet-5-5" or "opus". Empty: the Claude Code default.' },
+			'explainYourself.codexModel': { type: 'string', default: '', description: 'Codex model for reviews that run in Codex: those that fork or continue a Codex session, and new reviews when explainYourself.newAgent is codex. For example "gpt-6.3-astra". Empty: the model of your Codex config.' },
+			'explainYourself.newAgent': { type: 'string', enum: ['claude', 'codex'], enumDescriptions: ['Claude Code', 'Codex'], default: 'claude', description: 'Agent for reviews that continue no session: a new agent, or no session wrote the changes. Reviews that fork a session run in that session\'s agent, and updates in the review\'s.' },
+			'explainYourself.sessionSearchDays': { type: 'number', default: 14, description: 'How many days of Claude Code and Codex session transcripts to search for the session that wrote the changes.' },
+			'explainYourself.askForSession': { type: 'boolean', default: true, description: 'Before generating a review, choose which coding session writes it, or a new agent. The sessions that wrote the most of the uncommitted lines come first. Each session is forked by its own agent, Claude Code or Codex, with that agent\'s model. When off, the best session is used without asking, or a new agent starts when no session wrote any of the lines.' },
 			'explainYourself.diffAlgorithm': { type: 'string', enum: ['histogram', 'patience', 'myers', 'minimal'], default: 'histogram', description: 'Diff algorithm used to compute hunks.' },
 			'explainYourself.showSummaries': { type: 'boolean', default: true, description: 'Show section summaries inline in diffs.' },
 			'explainYourself.summariesExpanded': { type: 'boolean', default: true, description: 'Expand inline section summaries by default.' },

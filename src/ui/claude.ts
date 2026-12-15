@@ -3,6 +3,8 @@ import { existsSync } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { AGENT_NAMES, AgentKind, agentForModel, AgentModels, AgentPaths } from '../core/agent';
+import { CODEX_DEFAULT_MODEL, codexAccount, codexModels, findCodex } from '../core/codex';
 import { claudeConfigDir, claudeProfileName } from '../core/sessions';
 import { config, log } from './util';
 
@@ -79,12 +81,112 @@ function withProfile(status: AuthStatus, configDir = claudeConfigDir()): AuthSta
 	return { ...status, configDir, profile: claudeProfileName(configDir) };
 }
 
-/** Status bar entry that shows which Claude account the extension uses and offers sign-in. */
+export interface CodexStatus {
+	installed: boolean;
+	loggedIn: boolean;
+	/** What `codex login status` printed, such as "Logged in using ChatGPT". */
+	detail?: string;
+	email?: string;
+	/** ChatGPT plan, such as "plus". */
+	plan?: string;
+	apiKey?: boolean;
+}
+
+/** How a Codex sign-in reads: its email, or how it signs in. */
+export function codexWho(status: CodexStatus): string {
+	return status.email || (status.apiKey ? 'API key' : status.detail || 'signed in');
+}
+
+/** The ChatGPT plan of a Codex sign-in, as "ChatGPT Plus". */
+export function codexPlan(status: CodexStatus): string | undefined {
+	return status.plan ? `ChatGPT ${status.plan.charAt(0).toUpperCase()}${status.plan.slice(1)}` : undefined;
+}
+
+let codexLookup: { configured: string; path: Promise<string | undefined>; at: number } | undefined;
+
+/**
+ * Locates the Codex CLI, reusing the last answer because finding the newest runs every candidate. It looks again
+ * when the setting changes, when the CLI it found is gone (an update of the Codex app moves it to a new versioned
+ * folder), and a minute after finding none.
+ */
+export async function resolveCodexPath(): Promise<string | undefined> {
+	const configured = config().get<string>('codexPath') ?? '';
+	if (codexLookup?.configured === configured) {
+		const found = await codexLookup.path;
+		if (found ? existsSync(found) || !path.isAbsolute(found) : Date.now() - codexLookup.at < 60000) {
+			return found;
+		}
+	}
+	codexLookup = { configured, path: findCodex(configured || undefined), at: Date.now() };
+	return codexLookup.path;
+}
+
+export async function codexStatus(codexPath: string | undefined): Promise<CodexStatus> {
+	if (!codexPath) {
+		return { installed: false, loggedIn: false };
+	}
+	// `codex login status` prints to stderr, and exits non-zero when signed out; a CLI that does not start is not installed.
+	const status = await new Promise<{ code: unknown; text: string }>((resolve) => {
+		const shell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(codexPath);
+		execFile(codexPath, ['login', 'status'], { timeout: 15000, windowsHide: true, shell }, (err, stdout, stderr) =>
+			resolve({ code: err ? (err as { code?: unknown }).code : 0, text: `${stdout}${stderr}`.trim() })
+		);
+	});
+	if (status.code !== 0) {
+		return { installed: typeof status.code === 'number', loggedIn: false, detail: status.text || undefined };
+	}
+	return { installed: true, loggedIn: true, detail: status.text || undefined, ...codexAccount() };
+}
+
+/** The model setting of each agent; empty settings leave the choice to the agent. */
+export function agentModels(): AgentModels {
+	return { claude: config().get<string>('model', 'claude-sonnet-5-5') || undefined, codex: config().get<string>('codexModel', '') || undefined };
+}
+
+/** The agent for reviews that continue no session. */
+export function newAgent(): AgentKind {
+	return config().get<string>('newAgent', 'claude') === 'codex' ? 'codex' : 'claude';
+}
+
+/**
+ * Versions before per-agent models had one model setting, whose model also picked the agent. A Codex model there
+ * moves to the Codex model setting and makes Codex the agent for new reviews, where it was set.
+ */
+export async function migrateModelSetting(): Promise<void> {
+	const inspect = config().inspect<string>('model');
+	const scopes: [string | undefined, vscode.ConfigurationTarget][] = [
+		[inspect?.globalValue, vscode.ConfigurationTarget.Global],
+		[inspect?.workspaceValue, vscode.ConfigurationTarget.Workspace]
+	];
+	for (const [value, target] of scopes) {
+		if (value && agentForModel(value) === 'codex') {
+			await config().update('codexModel', value === CODEX_DEFAULT_MODEL ? '' : value, target);
+			await config().update('newAgent', 'codex', target);
+			await config().update('model', undefined, target);
+		}
+	}
+}
+
+/** Sign-in state of one agent, as the panel shows it. */
+export interface AgentStatus {
+	installed: boolean;
+	loggedIn: boolean;
+}
+
+/**
+ * Status bar entry for the accounts the extension uses: the Claude account and the Codex sign-in. Reviews run in
+ * either, depending on the session they continue; the entry warns about the agent for new reviews.
+ */
 export class ClaudeAccount implements vscode.Disposable {
 	private readonly item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
 	private readonly disposables: vscode.Disposable[] = [this.item];
 	status: AuthStatus = { installed: false, loggedIn: false };
 	claudePath: string | undefined;
+	codex: CodexStatus = { installed: false, loggedIn: false };
+	codexPath: string | undefined;
+	/** Models Codex offers, as [id, display name]; empty without the Codex CLI. */
+	codexModels: [string, string][] = [];
+	private codexModelsFor: string | undefined;
 	private readonly emitter = new vscode.EventEmitter<void>();
 	readonly onDidChange = this.emitter.event;
 	private refreshes = 0;
@@ -94,7 +196,26 @@ export class ClaudeAccount implements vscode.Disposable {
 		this.item.command = 'explainYourself.account';
 		this.item.show();
 		this.disposables.push(this.emitter);
-		this.disposables.push(vscode.workspace.onDidChangeConfiguration((e) => e.affectsConfiguration('explainYourself.claudePath') && this.refresh()));
+		this.disposables.push(
+			vscode.workspace.onDidChangeConfiguration(
+				(e) => (e.affectsConfiguration('explainYourself.claudePath') || e.affectsConfiguration('explainYourself.codexPath') || e.affectsConfiguration('explainYourself.newAgent')) && this.refresh()
+			)
+		);
+	}
+
+	/** The CLIs found, for running agents. */
+	get paths(): AgentPaths {
+		return { claude: this.claudePath, codex: this.codexPath };
+	}
+
+	/** Sign-in state of an agent. */
+	statusOf(agent: AgentKind): AgentStatus {
+		return agent === 'codex' ? this.codex : this.status;
+	}
+
+	/** Whether any agent can run. */
+	get anyInstalled(): boolean {
+		return this.status.installed || this.codex.installed;
 	}
 
 	dispose(): void {
@@ -112,30 +233,47 @@ export class ClaudeAccount implements vscode.Disposable {
 	async refresh(): Promise<void> {
 		// Only the latest refresh applies, so a slow status of the previous profile cannot replace the current one.
 		const refresh = ++this.refreshes;
-		const claudePath = await resolveClaudePath();
-		const status = await authStatus(claudePath, this.configDir);
+		const [claude, codex] = await Promise.all([
+			resolveClaudePath().then(async (p) => ({ path: p, status: await authStatus(p, this.configDir) })),
+			resolveCodexPath().then(async (p) => ({ path: p, status: await codexStatus(p) }))
+		]);
+		// The model list once per CLI: rendering the catalog takes about a second.
+		if (codex.path !== this.codexModelsFor) {
+			this.codexModelsFor = codex.path;
+			this.codexModels = codex.status.installed ? await codexModels(codex.path) : [];
+		}
 		if (refresh !== this.refreshes) {
 			return;
 		}
-		this.claudePath = claudePath;
-		this.status = status;
-		const profile = `\nProfile: ${status.profile} (${status.configDir})`;
-		const suffix = status.profile === 'default' ? '' : ` (${status.profile})`;
-		if (!status.installed) {
-			this.item.text = '$(warning) Claude: not installed';
-			this.item.tooltip = 'Claude Code CLI was not found. Click to install or set explainYourself.claudePath.';
-		} else if (!status.loggedIn) {
-			this.item.text = `$(account) Claude${suffix}: sign in`;
-			this.item.tooltip = `Click to link your Claude subscription.${profile}`;
-		} else {
-			this.item.text = `$(sparkle) Claude${suffix}`;
-			this.item.tooltip = `Claude: ${status.email ?? 'signed in'} (${status.method ?? 'unknown method'})\nCLI: ${claudePath}${profile}`;
-		}
+		this.claudePath = claude.path;
+		this.status = claude.status;
+		this.codexPath = codex.path;
+		this.codex = codex.status;
+		this.showStatus();
 		this.emitter.fire();
 	}
 
-	private runInTerminal(name: string, command: string): void {
-		const terminal = vscode.window.createTerminal({ name, env: this.configDir ? { CLAUDE_CONFIG_DIR: this.configDir } : undefined });
+	private showStatus(): void {
+		const { status, codex } = this;
+		const suffix = status.profile && status.profile !== 'default' ? ` (${status.profile})` : '';
+		const claudeLine = !status.installed
+			? 'Claude Code: not installed (set explainYourself.claudePath if it is)'
+			: !status.loggedIn
+				? `Claude${suffix}: not signed in`
+				: `Claude${suffix}: ${status.email ?? 'signed in'} (${status.method ?? 'unknown method'})\nCLI: ${this.claudePath}\nProfile: ${status.profile} (${status.configDir})`;
+		const codexLine = !codex.installed
+			? 'Codex: not installed (set explainYourself.codexPath if it is)'
+			: !codex.loggedIn
+				? 'Codex: not signed in'
+				: `Codex: ${codexWho(codex)}${codexPlan(codex) ? ` (${codexPlan(codex)})` : ''}\nCLI: ${this.codexPath}`;
+		const ready = [status.loggedIn ? `Claude${suffix}` : '', codex.loggedIn ? 'Codex' : ''].filter(Boolean);
+		const preferred = this.statusOf(newAgent());
+		this.item.text = ready.length === 0 ? (this.anyInstalled ? '$(account) Sign in to Claude or Codex' : '$(warning) No Claude Code or Codex') : `${preferred.loggedIn ? '$(sparkle)' : '$(warning)'} ${ready.join(' · ')}`;
+		this.item.tooltip = `${claudeLine}\n\n${codexLine}\n\nNew reviews without a session use ${AGENT_NAMES[newAgent()]}. Click to sign in or out.`;
+	}
+
+	private runInTerminal(name: string, command: string, agent: AgentKind): void {
+		const terminal = vscode.window.createTerminal({ name, env: this.configDir && agent === 'claude' ? { CLAUDE_CONFIG_DIR: this.configDir } : undefined });
 		terminal.show();
 		terminal.sendText(command);
 		const sub = vscode.window.onDidCloseTerminal((t) => {
@@ -148,7 +286,7 @@ export class ClaudeAccount implements vscode.Disposable {
 		let polls = 0;
 		const timer = setInterval(async () => {
 			await this.refresh();
-			if (this.status.loggedIn || ++polls > 60) {
+			if (this.statusOf(agent).loggedIn || ++polls > 60) {
 				clearInterval(timer);
 			}
 		}, 5000);
@@ -158,41 +296,61 @@ export class ClaudeAccount implements vscode.Disposable {
 		return process.platform === 'win32' ? `& "${p}"` : `"${p}"`;
 	}
 
-	signIn(): void {
-		if (!this.claudePath) {
-			this.install();
+	signIn(agent: AgentKind = newAgent()): void {
+		const cli = this.paths[agent];
+		if (!cli) {
+			this.install(agent);
+		} else if (agent === 'codex') {
+			this.runInTerminal('Codex sign-in', `${this.quote(cli)} login`, agent);
+		} else {
+			this.runInTerminal('Claude sign-in', `${this.quote(cli)} auth login --claudeai`, agent);
+		}
+	}
+
+	signOut(agent: AgentKind): void {
+		const cli = this.paths[agent];
+		if (cli) {
+			this.runInTerminal(`${AGENT_NAMES[agent]} sign-out`, agent === 'codex' ? `${this.quote(cli)} logout` : `${this.quote(cli)} auth logout`, agent);
+		}
+	}
+
+	install(agent: AgentKind): void {
+		if (agent === 'codex') {
+			this.runInTerminal('Install Codex', 'npm install -g @openai/codex', agent);
 			return;
 		}
-		this.runInTerminal('Claude sign-in', `${this.quote(this.claudePath)} auth login --claudeai`);
-	}
-
-	signOut(): void {
-		if (this.claudePath) {
-			this.runInTerminal('Claude sign-out', `${this.quote(this.claudePath)} auth logout`);
-		}
-	}
-
-	install(): void {
 		const command = process.platform === 'win32' ? 'irm https://claude.ai/install.ps1 | iex' : 'curl -fsSL https://claude.ai/install.sh | bash';
-		this.runInTerminal('Install Claude Code', command);
+		this.runInTerminal('Install Claude Code', command, agent);
 	}
 
 	async showMenu(): Promise<void> {
 		await this.refresh();
-		type Item = vscode.QuickPickItem & { action: () => void };
-		const items: Item[] = [];
+		type Item = vscode.QuickPickItem & { action?: () => void };
+		const items: Item[] = [{ label: `Claude (${this.status.profile} profile)`, kind: vscode.QuickPickItemKind.Separator }];
 		if (!this.status.installed) {
-			items.push({ label: '$(cloud-download) Install Claude Code', action: () => this.install() });
+			items.push({ label: '$(cloud-download) Install Claude Code', action: () => this.install('claude') });
 			items.push({ label: '$(gear) Set path to the claude executable', action: () => vscode.commands.executeCommand('workbench.action.openSettings', 'explainYourself.claudePath') });
 		} else if (!this.status.loggedIn) {
-			items.push({ label: '$(sign-in) Sign in with your Claude subscription', action: () => this.signIn() });
+			items.push({ label: '$(sign-in) Sign in with your Claude subscription', action: () => this.signIn('claude') });
 		} else {
-			items.push({ label: `$(account) ${this.status.email ?? 'Signed in'}`, description: this.status.orgName, action: () => undefined });
-			items.push({ label: '$(sign-in) Sign in with a different account', action: () => this.signIn() });
-			items.push({ label: '$(sign-out) Sign out', action: () => this.signOut() });
+			items.push({ label: `$(account) ${this.status.email ?? 'Signed in'}`, description: this.status.orgName });
+			items.push({ label: '$(sign-in) Sign in with a different Claude account', action: () => this.signIn('claude') });
+			items.push({ label: '$(sign-out) Sign out of Claude', action: () => this.signOut('claude') });
 		}
+		items.push({ label: 'Codex', kind: vscode.QuickPickItemKind.Separator });
+		if (!this.codex.installed) {
+			items.push({ label: '$(cloud-download) Install the Codex CLI (npm)', description: 'or install the Codex app', action: () => this.install('codex') });
+			items.push({ label: '$(gear) Set path to the codex executable', action: () => vscode.commands.executeCommand('workbench.action.openSettings', 'explainYourself.codexPath') });
+		} else if (!this.codex.loggedIn) {
+			items.push({ label: '$(sign-in) Sign in to Codex', action: () => this.signIn('codex') });
+		} else {
+			items.push({ label: `$(account) ${codexWho(this.codex)}`, description: codexPlan(this.codex) ?? this.codex.detail });
+			items.push({ label: '$(sign-in) Sign in to Codex with a different account', action: () => this.signIn('codex') });
+			items.push({ label: '$(sign-out) Sign out of Codex', action: () => this.signOut('codex') });
+		}
+		items.push({ label: '', kind: vscode.QuickPickItemKind.Separator });
 		items.push({ label: '$(refresh) Refresh status', action: () => this.refresh() });
-		const pick = await vscode.window.showQuickPick(items, { title: `Claude account used by ExplainYourself: ${this.status.profile} profile (${this.status.configDir})` });
-		pick?.action();
+		const pick = await vscode.window.showQuickPick(items, { title: 'Accounts used by ExplainYourself' });
+		pick?.action?.();
 	}
 }

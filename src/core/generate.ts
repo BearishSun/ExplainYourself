@@ -1,6 +1,6 @@
 import { existsSync, writeFileSync } from 'fs';
 import * as path from 'path';
-import { AgentProgress, AgentRun, runAgent } from './agent';
+import { AGENT_NAMES, AgentKind, AgentModels, AgentPaths, AgentProgress, AgentRun, availableAgent, isMissingSession, runAgent } from './agent';
 import { addedLines, buildChangeSet, ChangeSet } from './changes';
 import { snapSections } from './coverage';
 import { buildPrompt, buildRepairPrompt, buildUpdatePrompt, UpdatedFile, UpdateMode } from './prompt';
@@ -12,7 +12,7 @@ import { findSessions, SessionCandidate } from './sessions';
 import { vcsTerms } from './vcs';
 import { Workspace } from './workspace';
 
-/** Keeps the last prompt sent to Claude next to the review, so the user can read it. */
+/** Keeps the last prompt sent to the agent next to the review, so the user can read it. */
 function savePrompt(repo: Workspace, prompt: string): string {
 	writeFileSync(path.join(reviewDir(repo.gitDir), 'prompt.md'), prompt);
 	return prompt;
@@ -21,19 +21,23 @@ function savePrompt(repo: Workspace, prompt: string): string {
 export type GenerateSource = { kind: 'auto' } | { kind: 'fresh' } | { kind: 'session'; session: SessionCandidate } | { kind: 'update' };
 
 export interface GenerateOptions {
-	claudePath: string;
-	model?: string;
+	paths: AgentPaths;
+	/** The model of each agent. A review runs in the agent of the session it forks or the review it updates. */
+	models: AgentModels;
+	/** Agent of a review that continues no session: a new agent, or an update after the review's agent went missing. */
+	newAgent: AgentKind;
 	source: GenerateSource;
 	sessionMaxAgeDays: number;
 	onProgress: (p: AgentProgress) => void;
 	/** Receives the running agent so the caller can cancel it. */
 	onStart?: (run: AgentRun) => void;
 	/**
-	 * Lets the user choose the session to fork, from the sessions that edited the changed files, best match
-	 * first, or a new agent. Undefined cancels the generation. Without it, the best match is forked when it
-	 * wrote some of the changed lines.
+	 * Lets the user choose the session to write the review, from the sessions that edited the changed files, best
+	 * match first, or a new agent of either kind. Undefined cancels the generation. Without it, the best match is
+	 * used when it wrote some of the changed lines. A session is forked by its own agent; one that cannot be
+	 * forked (its CLI or folder is gone) is read by a new agent instead.
 	 */
-	chooseSession?: (candidates: SessionCandidate[]) => Promise<SessionCandidate | 'new' | undefined>;
+	chooseSession?: (candidates: SessionCandidate[]) => Promise<SessionCandidate | AgentKind | undefined>;
 	/**
 	 * Runs before every new review, also when an update falls back to one: for a Perforce changelist, lets the user
 	 * choose what to compare against and switches to it. Returns whether the base changed; throws to cancel.
@@ -143,6 +147,11 @@ export async function reviewDelta(repo: Workspace, review: Review, changes: Chan
 	return result;
 }
 
+/** Whether a session's own agent can fork it: its CLI was found and the folder it ran in still exists. */
+function canFork(session: SessionCandidate, paths: AgentPaths): boolean {
+	return !!paths[session.agent] && !!session.cwd && existsSync(session.cwd);
+}
+
 /** Builds the change set, picks the context source, runs the agent and saves the review. */
 export async function generateReview(repo: Workspace, options: GenerateOptions): Promise<GenerateResult> {
 	const noChanges = () => new Error(repo.p4?.base === 'shelf' ? 'Nothing changed since the files were shelved.' : 'There are no changes to review.');
@@ -170,44 +179,59 @@ export async function generateReview(repo: Workspace, options: GenerateOptions):
 		throw noChanges();
 	}
 
-	let session: SessionCandidate | undefined;
+	let newAgent = options.newAgent;
+	let chosen: SessionCandidate | undefined;
 	let candidates: SessionCandidate[] = [];
 	if (options.source.kind === 'session') {
-		session = options.source.session;
+		chosen = options.source.session;
 	} else {
-		options.onProgress({ kind: 'status', message: 'Searching recent Claude sessions…' });
+		options.onProgress({ kind: 'status', message: 'Searching recent coding sessions…' });
 		candidates = await findSessions(repo.root, changes.files.map((f) => f.path), options.sessionMaxAgeDays, addedLines(changes), {
 			configDir: repo.agent.configDir,
 			change: changes.p4?.change
 		});
-		// Only sessions that can be resumed, from their original directory, can be forked.
-		const forkable = candidates.filter((c) => c.cwd && existsSync(c.cwd));
-		if (options.source.kind !== 'fresh' && options.chooseSession && forkable.length > 0) {
-			const choice = await options.chooseSession(forkable);
+		if (options.source.kind !== 'fresh' && options.chooseSession && candidates.length > 0) {
+			const choice = await options.chooseSession(candidates);
 			if (!choice) {
 				throw new Error('Cancelled.');
 			}
-			session = choice === 'new' ? undefined : choice;
-		} else if (options.source.kind !== 'fresh' && forkable[0]?.writtenLines > 0) {
+			if (typeof choice === 'string') {
+				newAgent = choice;
+			} else {
+				chosen = choice;
+			}
+		} else if (options.source.kind !== 'fresh' && candidates[0]?.writtenLines > 0) {
 			// Automatically, only a session that wrote some of the uncommitted code.
-			session = forkable[0];
+			chosen = candidates[0];
 		}
+	}
+	// Its own agent forks the session, from the folder it ran in. Otherwise a new agent reads its transcript.
+	const session = chosen && canFork(chosen, options.paths) ? chosen : undefined;
+	const agent = session?.agent ?? availableAgent(newAgent, options.paths);
+	if (chosen && !session) {
+		// The chosen session's transcript goes first in the list the new agent reads.
+		candidates = [chosen, ...candidates.filter((c) => c !== chosen)];
 	}
 
 	const guidance = await loadGuidance(repo.root, changes.files.map((f) => f.path));
 	const prompt = buildPrompt(repo.root, changes, session ? { kind: 'session' } : { kind: 'fresh', sessions: candidates }, guidance);
 	options.onProgress({
 		kind: 'status',
-		message: session ? `Forking session "${session.title || session.sessionId}"…` : 'Starting a new review agent…'
+		message: session
+			? `Forking session "${session.title || session.sessionId}"…`
+			: chosen
+				? `Starting a new ${AGENT_NAMES[agent]} agent that reads the ${AGENT_NAMES[chosen.agent]} session "${chosen.title || chosen.sessionId}"…`
+				: `Starting a new ${AGENT_NAMES[agent]} review agent…`
 	});
 
 	const cwd = session?.cwd ?? repo.root;
 	const run = runAgent({
-		claudePath: options.claudePath,
+		agent,
+		paths: options.paths,
 		cwd,
 		repoRoot: repo.root,
 		prompt: savePrompt(repo, prompt),
-		model: options.model,
+		model: options.models[agent],
 		resumeSessionId: session?.sessionId,
 		fork: true,
 		...repo.agent,
@@ -219,10 +243,11 @@ export async function generateReview(repo: Workspace, options: GenerateOptions):
 	options.onProgress({ kind: 'status', message: 'Validating review…' });
 	const parsed = await parseReview(repo, changes, result.output, {
 		kind: session ? 'session' : 'fresh',
-		sessionId: session?.sessionId,
+		sessionId: chosen?.sessionId,
+		agent,
 		reviewSessionId: result.sessionId,
 		reviewCwd: cwd,
-		model: result.model ?? options.model,
+		model: result.model ?? options.models[agent],
 		costUsd: result.costUsd
 	});
 	await saveWithSnapshot(repo, changes, parsed.review);
@@ -263,12 +288,14 @@ export async function repairReview(repo: Workspace, changes: ChangeSet, parsed: 
 	const repairFile = path.join(reviewDir(repo.gitDir), 'repair.md');
 	writeFileSync(repairFile, renderRepair(review, gaps, long, changes));
 	try {
+		const reviewAgent = source.agent ?? 'claude';
 		const agent = runAgent({
-			claudePath: options.claudePath,
+			agent: reviewAgent,
+			paths: options.paths,
 			cwd: source.reviewCwd,
 			repoRoot: repo.root,
 			prompt: buildRepairPrompt(repairFile, { gaps: gaps.length > 0, long: long.length > 0 }, vcsTerms(changes.p4)),
-			model: options.model,
+			model: options.models[reviewAgent],
 			resumeSessionId: source.reviewSessionId,
 			schema: UPDATE_SCHEMA,
 			...repo.agent,
@@ -326,6 +353,8 @@ async function updateReview(repo: Workspace, changes: ChangeSet, previous: Revie
 		.join(', ');
 
 	const guidance = await loadGuidance(repo.root, files.map((f) => f.path));
+	// The review's agent updates it; when its CLI is gone, the other one starts over from the review file.
+	const agent = availableAgent(previous.source.agent ?? 'claude', options.paths);
 	const run = async (resume: boolean) => {
 		const cwd = resume ? previous.source.reviewCwd! : repo.root;
 		const mode: UpdateMode = resume ? { kind: 'resumed' } : { kind: 'fresh' };
@@ -333,30 +362,34 @@ async function updateReview(repo: Workspace, changes: ChangeSet, previous: Revie
 			kind: 'status',
 			message: `${resume ? 'Resuming the review session' : 'Starting a new review agent'} to review ${scope}…`
 		});
-		const agent = runAgent({
-			claudePath: options.claudePath,
+		const updater = runAgent({
+			agent,
+			paths: options.paths,
 			cwd,
 			repoRoot: repo.root,
 			prompt: savePrompt(repo, buildUpdatePrompt(repo.root, changes, reviewPath(repo.gitDir), updateFile, mode, guidance)),
-			model: options.model,
+			model: options.models[agent],
 			resumeSessionId: resume ? previous.source.reviewSessionId : undefined,
 			schema: UPDATE_SCHEMA,
 			...repo.agent,
 			onProgress: options.onProgress
 		});
-		options.onStart?.(agent);
-		return { result: await agent.result, cwd };
+		options.onStart?.(updater);
+		return { result: await updater.result, cwd };
 	};
 
-	const canResume = !!previous.source.reviewSessionId && !!previous.source.reviewCwd && existsSync(previous.source.reviewCwd);
+	const canResume =
+		(previous.source.agent ?? 'claude') === agent && !!previous.source.reviewSessionId && !!previous.source.reviewCwd && existsSync(previous.source.reviewCwd);
 	let outcome: Awaited<ReturnType<typeof run>>;
+	let resumed = canResume;
 	try {
 		outcome = await run(canResume);
 	} catch (e) {
 		// The review session may have been deleted; a new agent can still update from the review file.
-		if (!canResume || !/No conversation found/i.test(e instanceof Error ? e.message : String(e))) {
+		if (!canResume || !isMissingSession(e)) {
 			throw e;
 		}
+		resumed = false;
 		outcome = await run(false);
 	}
 
@@ -364,9 +397,10 @@ async function updateReview(repo: Workspace, changes: ChangeSet, previous: Revie
 	const { result, cwd } = outcome;
 	return finishUpdate(repo, changes, plan, result.output, {
 		...previous.source,
-		reviewSessionId: result.sessionId ?? previous.source.reviewSessionId,
+		agent,
+		reviewSessionId: result.sessionId ?? (resumed ? previous.source.reviewSessionId : undefined),
 		reviewCwd: cwd,
-		model: result.model ?? options.model ?? previous.source.model,
+		model: result.model ?? options.models[agent] ?? (resumed ? previous.source.model : undefined),
 		costUsd: (previous.source.costUsd ?? 0) + (result.costUsd ?? 0)
 	});
 }

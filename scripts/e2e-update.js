@@ -1,6 +1,7 @@
 // End-to-end check of incremental review updates on a repository produced by e2e-generate.js.
 // Edits one file, runs "Update review", and reports which sections changed.
 // Usage: node scripts/e2e-update.js <scratch repo> [model]
+const { agentModels, agentPaths } = require('./agent-paths');
 const fs = require('fs');
 const path = require('path');
 const { Workspace } = require('../out/core/workspace.js');
@@ -26,8 +27,8 @@ const describe = (review) =>
 
 	const started = Date.now();
 	const { review, warnings, upToDate } = await generateReview(repo, {
-		claudePath: process.env.CLAUDE_PATH || 'claude',
-		model,
+		paths: await agentPaths(),
+		...agentModels(model),
 		source: { kind: 'update' },
 		sessionMaxAgeDays: 1,
 		onProgress: (p) => console.log(`[${p.kind}] ${p.message.slice(0, 140).replace(/\n/g, ' ')}`)
@@ -41,7 +42,7 @@ const describe = (review) =>
 	const unchangedAfter = describe(review).filter((l) => !l.includes('core/timing.ts'));
 	console.log(`Sections of other files unchanged: ${JSON.stringify(unchangedBefore) === JSON.stringify(unchangedAfter)}`);
 
-	const again = await generateReview(repo, { claudePath: 'claude', model, source: { kind: 'update' }, sessionMaxAgeDays: 1, onProgress: () => undefined });
+	const again = await generateReview(repo, { paths: await agentPaths(), ...agentModels(model), source: { kind: 'update' }, sessionMaxAgeDays: 1, onProgress: () => undefined });
 	console.log(`Second update reports up to date: ${!!again.upToDate}`);
 })().catch((e) => {
 	console.error('FAILED', e.message);

@@ -1,6 +1,7 @@
 // End-to-end check of "Explain in More Detail" on a repository prepared by e2e-generate.js: continues the
 // review session for the longest section and prints its summary and notes before and after.
 // Usage: node scripts/e2e-explain.js <dir> [model]
+const { agentModels, agentPaths } = require('./agent-paths');
 const fs = require('fs');
 const path = require('path');
 const { Workspace } = require('../out/core/workspace.js');
@@ -28,10 +29,10 @@ const [dir, model = 'claude-sonnet-5-5'] = process.argv.slice(2);
 
 	const started = Date.now();
 	const result = await explainSection(request, {
-		claudePath: process.env.CLAUDE_PATH || 'claude',
-		model,
+		paths: await agentPaths(),
+		...agentModels(model),
 		repoRoot: repo.root,
-		session: { id: review.source.reviewSessionId, cwd: review.source.reviewCwd }
+		session: { id: review.source.reviewSessionId, cwd: review.source.reviewCwd, agent: review.source.agent ?? 'claude' }
 	});
 	console.log(`\nAFTER (${((Date.now() - started) / 1000).toFixed(1)} s, $${result.costUsd?.toFixed(3)}, same session: ${result.sessionId === review.source.reviewSessionId})\n${result.summary}`);
 	result.notes.forEach((n) => console.log(`  @${n.line}: ${n.text}`));

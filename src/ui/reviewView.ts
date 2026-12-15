@@ -3,7 +3,7 @@ import * as vscode from 'vscode';
 import { LineRange } from '../core/diff';
 import { changedLines } from '../core/coverage';
 import { ReviewSection } from '../core/review';
-import { ClaudeAccount } from './claude';
+import { ClaudeAccount, codexWho, newAgent } from './claude';
 import { AppState } from './state';
 import { config, log } from './util';
 
@@ -178,7 +178,10 @@ export class ReviewView implements vscode.WebviewViewProvider {
 						}
 					: null,
 				account: this.account.status,
+				codex: { ...this.account.codex, who: codexWho(this.account.codex), models: this.account.codexModels },
+				newAgent: newAgent(),
 				model: config().get<string>('model', 'claude-sonnet-5-5'),
+				codexModel: config().get<string>('codexModel', ''),
 				generation: g ? { running: !g.done, followUp: !!g.followUp, log: g.log.slice(-40), error: g.error } : null,
 				review: review
 					? {
