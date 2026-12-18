@@ -62,9 +62,60 @@
 	const SECTION_LIMITS = [10, 30, 80];
 	const CATEGORY_LIMITS = [50, 150, 400];
 
-	/** Review findings as a list, each starting with the tag of the rule it belongs to. */
+	const LEVEL_TITLES = {
+		critical: 'Critical: an obvious break',
+		medium: 'Medium: performance, API or architecture',
+		read: 'Read: no problem found, but read this code yourself',
+		low: 'Low: documentation, duplication, style'
+	};
+
+	/**
+	 * Review findings as a list, most severe first. Each has a bullet in the color of its level, the tag of the
+	 * rule it belongs to and, when a reviewer agent reported it, that reviewer's name.
+	 */
 	function concernList(concerns) {
-		return `<ul class="concern-list">${concerns.map((c) => `<li>${c.tag ? `<span class="tag">${esc(c.tag)}</span> ` : ''}${inline(c.text)}</li>`).join('')}</ul>`;
+		return `<ul class="concern-list">${concerns
+			.map(
+				(c) =>
+					`<li class="sev-${c.level}" title="${LEVEL_TITLES[c.level] ?? ''}">${c.tag ? `<span class="tag">${esc(c.tag)}</span> ` : ''}${inline(c.text)}${
+						c.source ? ` <span class="muted small">· ${esc(c.source)} reviewer</span>` : ''
+					}</li>`
+			)
+			.join('')}</ul>`;
+	}
+
+	/**
+	 * Badges for the reasons a section is of high importance that nothing else on its card shows. Findings are not
+	 * among them: the color of the warning icon tells those.
+	 */
+	const WHY = {
+		api: { label: 'API', title: 'Public API or architecture' },
+		sample: { label: 'Sample', title: 'Implementation picked at random, so you can check on the reviewers' }
+	};
+
+	/** One section of the review. Among the sections of high importance it also says why it is there. */
+	function sectionCard(sec, w, focus) {
+		const why = focus
+			? sec.focus
+					.filter((f) => WHY[f])
+					.map((f) => `<span class="why why-${f}" title="${WHY[f].title}">${WHY[f].label}</span>`)
+					.join('')
+			: '';
+
+		return `<div class="section ${sec.status}" data-section="${sec.id}">
+			<div class="section-head">
+				<span class="dot" title="${sec.status === 'staged' ? w.staged[0].toUpperCase() + w.staged.slice(1) : sec.status === 'context' ? 'Unchanged context' : w.pending}"></span>
+				<span class="section-name"><a class="section-title" data-open="${sec.id}">${inline(sec.title)}</a>${sec.status === 'context' ? '' : sizePill(sec, SECTION_LIMITS)}${
+					sec.concerns.length ? `<span class="concern-icon sev-${sec.level}" tabindex="0" data-concerns="${sec.id}" aria-label="${sec.concerns.length} review findings, the most severe ${sec.level}">${WARNING_ICON}</span>` : ''
+				}${why}</span>
+				${sec.status === 'pending' ? `<button class="small" data-stage="${sec.id}" title="${w.stageTitle}">${w.stage}</button>` : ''}
+			</div>
+			<div class="file muted small"><a data-open="${sec.id}">${esc(sec.file)}${sec.lines ? `:${esc(sec.lines)}` : ''}</a>${
+				sec.nearby ? ` <span class="nearby" title="Whitespace changes and changes next to this section. ${w.stages}">+${sec.nearby} nearby</span>` : ''}
+				${sec.comparable ? `<span class="views"><a data-open-diff="${sec.id}" title="Open as a diff">Diff</a> · <a data-compare="${sec.id}" title="Old and new versions side by side, without diff markup">Old ↔ New</a></span>` : ''}</div>
+			<div class="summary">${md(sec.summary)}</div>
+			${sec.related.length ? relatedList(sec) : ''}
+		</div>`;
 	}
 
 	const WARNING_ICON =
@@ -156,9 +207,10 @@
 		const p4 = s.repo.p4;
 
 		// Sticky progress strip: a grid of squares, one per reviewable section. layoutSquares() fills it.
-		strip.hidden = !(r && r.total > 0);
-		if (r && r.total > 0) {
-			stripLabel.innerHTML = `<span>${r.staged} of ${r.total} sections reviewed</span><span class="pct">${Math.floor((100 * r.staged) / r.total)}%</span>`;
+		const progress = r;
+		strip.hidden = !(progress && progress.total > 0);
+		if (progress && progress.total > 0) {
+			stripLabel.innerHTML = `<span>${progress.staged} of ${progress.total} sections reviewed</span><span class="pct">${Math.floor((100 * progress.staged) / progress.total)}%</span>`;
 		}
 
 		// Review options: a ▾ next to the main button opens the model choice and a checklist of the submodules to review.
@@ -186,7 +238,11 @@
 					<option value="claude" ${s.newAgent === 'claude' ? 'selected' : ''}>Claude Code</option>
 					<option value="codex" ${s.newAgent === 'codex' ? 'selected' : ''}>Codex</option>
 				</select></label>`
-				: ''
+				: '',
+			`<label class="model-row"><span class="muted small">Reviewers</span>
+				<select data-reviewer-mode ${disabled} title="Reviewer agents check the implementation once the review is written: one per area of the reviewer config, and a general one for the other files">
+					${[['always', 'After reviews and updates'], ['newReviews', 'After new reviews only'], ['off', 'Off']].map(([id, name]) => `<option value="${id}" ${s.reviewerMode === id ? 'selected' : ''}>${name}</option>`).join('')}
+				</select></label>`
 		].join('');
 		const modelSummary = [
 			acc.installed ? (model ? modelName(model) : 'Claude Code default model') : '',
@@ -194,7 +250,10 @@
 		]
 			.filter(Boolean)
 			.join(' · ');
-		const arrow = `<button class="arrow ${subsOpen ? 'open' : ''}" data-toggle-subs title="Model${subs.length ? ' and submodules' : ''} for the review">▾</button>`;
+		const arrow = `<button class="arrow ${subsOpen ? 'open' : ''}" data-toggle-subs title="Model, reviewers${subs.length ? ' and submodules' : ''} for the review">▾</button>`;
+		const commit = s.canCommit
+			? `<button class="secondary" data-cmd="explainYourself.commit" title="Commit the staged changes, in every submodule too, with a message the review agent writes in your style">Commit…</button>`
+			: '';
 		const subList = subsOpen
 			? `<div class="submodules">
 				${modelRows}
@@ -236,6 +295,7 @@
 				<button class="secondary" data-cmd="explainYourself.generate" ${running ? 'disabled' : ''} title="Review the whole change set again from scratch">Full regenerate</button>`
 						: `<span class="split"><button data-cmd="explainYourself.generate" ${running ? 'disabled' : ''} title="Choose the Claude session that wrote the changes to fork, or a new agent, to write the review">Generate review</button>${arrow}</span>`
 				}
+				${commit}
 			</div>
 			${subList}
 		</div>`);
@@ -265,41 +325,48 @@
 			// Runs on a resumed or forked session report an estimated cost; see runCost() in agent.ts.
 			const approxCost = r.source.kind === 'session' || !!r.updatedAt;
 			const when = r.updatedAt ? `updated ${new Date(r.updatedAt).toLocaleString()}` : `generated ${new Date(r.generatedAt).toLocaleString()}`;
+			const failed = r.reviewers.some((x) => x.error);
+			const reviewers = r.reviewers.length
+				? `<details class="reviewers small"><summary><span class="${failed ? 'warn' : 'muted'}">Implementation checked by ${r.reviewers.map((x) => `${esc(x.name)}${x.error ? ' (failed)' : ''}`).join(', ')}</span></summary>
+					${r.reviewers
+						.map(
+							(x) => `<div class="reviewer"><b>${esc(x.name)}</b> <span class="muted">${x.files} file${x.files === 1 ? '' : 's'}, ${x.findings} finding${x.findings === 1 ? '' : 's'}</span>
+						${x.error ? `<div class="warn">Its last pass failed: ${esc(x.error)}</div>` : ''}${x.summary ? md(x.summary) : ''}</div>`
+						)
+						.join('')}
+					<div class="muted"><a data-cmd="explainYourself.runReviewers" title="Run every reviewer again over the whole change set, in place of their findings">Run again</a> · <a data-cmd="explainYourself.editReviewers" title="Edit which reviewer checks which folders, and how closely">Edit reviewers</a></div></details>`
+				: '';
 			parts.push(`<div class="overview">
 				${r.title ? `<h2 class="review-title">${inline(r.title)}</h2>` : ''}
-				<div class="muted small">${when} by ${src}${r.source.model ? ` using <span title="${esc(r.source.model)}">${esc(modelName(r.source.model))}</span>` : ''}${r.source.costUsd ? ` · ${approxCost ? '≈' : ''}$${r.source.costUsd.toFixed(2)}` : ''} · <a data-cmd="explainYourself.showPrompt" title="Open the last prompt sent to the agent">Prompt</a> · <a data-cmd="explainYourself.editReviewRules" title="Edit the rules the review checks the code against">Rules</a></div>
+				<div class="muted small">${when} by ${src}${r.source.model ? ` using <span title="${esc(r.source.model)}">${esc(modelName(r.source.model))}</span>` : ''}${r.source.costUsd ? ` · ${approxCost ? '≈' : ''}$${r.source.costUsd.toFixed(2)}` : ''} · <a data-cmd="explainYourself.showPrompt" title="Open the last prompt sent to the agent">Prompt</a> · <a data-cmd="explainYourself.editReviewRules" title="Edit the rules the review checks the code against">Rules</a> · <a data-cmd="explainYourself.editReviewers" title="Edit which reviewer agent checks which folders, and how closely">Reviewers</a></div>
 				${r.stale.length ? `<details class="stale small"><summary><span class="warn">${r.stale.length === 1 ? '1 file changed' : `${r.stale.length} files changed`} since the review.</span> Update review re-reviews ${r.stale.length === 1 ? 'it' : 'them'}.</summary>${r.stale.map((f) => `<div class="stale-file">${esc(f)}</div>`).join('')}</details>` : ''}
 				${md(r.overview)}
+				${reviewers}
 			</div>`);
 
+			// A category lists the sections that need a human first, under their own heading: public API and
+			// architecture, critical and medium findings, code a reviewer asks to be read, and the sample of the
+			// implementation. Each of the two regions has its heading whenever it has sections, so that a category
+			// with one region still says which one it is.
+			const focusTitle = `What needs you most: public API and architecture, critical and medium findings, code a reviewer asks you to read, and a ${s.focus.percent}% sample of the implementation, picked at random so you can check on the reviewers`;
 			for (const c of r.categories) {
 				const open = expanded.has(c.id);
 				const done = c.total > 0 && c.staged === c.total;
-				const sections = c.sections
-					.map(
-						(sec) => `<div class="section ${sec.status}" data-section="${sec.id}">
-						<div class="section-head">
-							<span class="dot" title="${sec.status === 'staged' ? w.staged[0].toUpperCase() + w.staged.slice(1) : sec.status === 'context' ? 'Unchanged context' : w.pending}"></span>
-							<span class="section-name"><a class="section-title" data-open="${sec.id}">${inline(sec.title)}</a>${sec.status === 'context' ? '' : sizePill(sec, SECTION_LIMITS)}${
-								sec.concerns.length ? `<span class="concern-icon" tabindex="0" data-concerns="${sec.id}" aria-label="${sec.concerns.length} review findings">${WARNING_ICON}</span>` : ''
-							}</span>
-							${sec.status === 'pending' ? `<button class="small" data-stage="${sec.id}" title="${w.stageTitle}">${w.stage}</button>` : ''}
-						</div>
-						<div class="file muted small"><a data-open="${sec.id}">${esc(sec.file)}${sec.lines ? `:${esc(sec.lines)}` : ''}</a>${
-								sec.nearby ? ` <span class="nearby" title="Whitespace changes and changes next to this section. ${w.stages}">+${sec.nearby} nearby</span>` : ''}
-							${sec.comparable ? `<span class="views"><a data-open-diff="${sec.id}" title="Open as a diff">Diff</a> · <a data-compare="${sec.id}" title="Old and new versions side by side, without diff markup">Old ↔ New</a></span>` : ''}</div>
-						<div class="summary">${md(sec.summary)}</div>
-						${sec.related.length ? relatedList(sec) : ''}
-					</div>`
-					)
-					.join('');
+				const first = c.sections.filter((sec) => sec.focus.length);
+				const rest = c.sections.filter((sec) => !sec.focus.length);
+				const cards = (list, focus) => `<div class="sections">${list.map((sec) => sectionCard(sec, w, focus)).join('')}</div>`;
+				const regions =
+					(first.length ? `<div class="region-head focus-head" title="${focusTitle}"><span class="region-name">High importance</span><span class="count">${c.focus.staged}/${c.focus.total}</span></div>${cards(first, true)}` : '') +
+					(rest.length
+						? `<div class="region-head" title="Implementation that nothing singles out, and unchanged context"><span class="region-name">Regular importance</span><span class="count">${c.staged - c.focus.staged}/${c.total - c.focus.total}</span></div>${cards(rest, false)}`
+						: '');
 				parts.push(`<details class="category ${done ? 'done' : ''}" data-category="${c.id}" ${open ? 'open' : ''}>
 					<summary><span class="cat-title">${inline(c.title)}${c.total ? sizePill(c, CATEGORY_LIMITS) : ''}</span> <span class="count">${c.staged}/${c.total}</span>
 					${!done ? `<button class="small" data-stage-category="${c.id}" title="${w.stageAllTitle}">${w.stageAll}</button>` : ''}</summary>
 					<div class="behavior"><div class="label">Before</div>${md(c.oldBehavior)}</div>
 					<div class="behavior"><div class="label">After</div>${md(c.newBehavior)}</div>
 					${c.concerns.length ? `<div class="behavior concerns"><div class="label">Check</div>${concernList(c.concerns)}</div>` : ''}
-					<div class="sections">${sections}</div>
+					${regions}
 				</details>`);
 			}
 
@@ -370,7 +437,7 @@
 			tip = el('<div id="concern-tip" role="tooltip"></div>');
 			document.body.appendChild(tip);
 		}
-		tip.innerHTML = `<div class="tip-title">Check</div>${concernList(sec.concerns)}`;
+		tip.innerHTML = `<div class="tip-title sev-${sec.level}">Check</div>${concernList(sec.concerns)}`;
 		tip.style.display = 'block';
 		const r = icon.getBoundingClientRect();
 		const below = r.bottom + 4;
@@ -414,6 +481,7 @@
 			})
 		);
 		root.querySelector('[data-new-agent]')?.addEventListener('change', (e) => run('explainYourself.setNewAgent', /** @type {HTMLSelectElement} */ (e.target).value));
+		root.querySelector('[data-reviewer-mode]')?.addEventListener('change', (e) => run('explainYourself.setReviewerMode', /** @type {HTMLSelectElement} */ (e.target).value));
 		root.querySelectorAll('[data-sub]').forEach((b) =>
 			b.addEventListener('change', () => {
 				const paths = [...root.querySelectorAll('[data-sub]')]
@@ -544,11 +612,11 @@
 		const width = Math.floor(available * dpr);
 		const gap = Math.max(1, Math.round(GAP * dpr));
 		const maxCell = Math.round(MAX_CELL * dpr);
-		let cells = r.categories.flatMap((c) =>
-			c.sections
-				.filter((sec) => sec.status !== 'context')
-				.map((sec) => [{ id: sec.id, staged: sec.status === 'staged', size: SIZES.indexOf(sizeClass(sec.changed, SECTION_LIMITS)), title: `${c.title} › ${sec.title}` }])
-		);
+		// One square per section, in the order the panel lists them.
+		const listed = r.categories.flatMap((c) => c.sections);
+		let cells = listed
+			.filter((sec) => sec.status !== 'context')
+			.map((sec) => [{ id: sec.id, staged: sec.status === 'staged', size: SIZES.indexOf(sizeClass(sec.changed, SECTION_LIMITS)), title: `${sec.category} › ${sec.title}` }]);
 		let cols = 1;
 		let cell = maxCell;
 		for (;;) {

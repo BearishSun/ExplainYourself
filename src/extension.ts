@@ -6,6 +6,7 @@ import { DiffLine, FileDiff } from './core/diff';
 import { setGitPath } from './core/exec';
 import { explainSection } from './core/explain';
 import { activeRulesFile, DEFAULT_REVIEW_RULES, userRulesFile } from './core/guidance';
+import { REVIEWER_INSTRUCTIONS_TEMPLATE, REVIEWERS_TEMPLATE, reviewersFile } from './core/reviewers';
 import { migrateUserData } from './core/legacy';
 import { clientInfo, pendingChanges, runP4, setP4Path } from './core/p4';
 import { defaultShadowRoot, P4Base, pruneShadows } from './core/p4shadow';
@@ -17,6 +18,7 @@ import { vcsTerms } from './core/vcs';
 import { ChangesTree } from './ui/changesTree';
 import { agentModels, ClaudeAccount, migrateModelSetting, newAgent } from './ui/claude';
 import { AGENT_NAMES, AgentKind } from './core/agent';
+import { CommitPanel } from './ui/commitView';
 import { ContentProvider, DiffController } from './ui/diffs';
 import { diffColorEnabled, ReviewView, setDiffColor } from './ui/reviewView';
 import { updateSkillIfInstalled, useInSession } from './ui/skill';
@@ -61,8 +63,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<Explai
 	const reviewView = new ReviewView(context.extensionUri, state, account);
 	const tree = new ChangesTree(state);
 	const treeView = vscode.window.createTreeView('explainYourself.changes', { treeDataProvider: tree, canSelectMany: true });
+	const commitPanel = new CommitPanel(context.extensionUri, state, account, context.globalState);
 
-	context.subscriptions.push(state, account, diffs, treeView);
+	context.subscriptions.push(state, account, diffs, treeView, commitPanel);
 	context.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider(SCHEME, new ContentProvider(state)));
 	context.subscriptions.push(vscode.window.registerWebviewViewProvider('explainYourself.review', reviewView, { webviewOptions: { retainContextWhenHidden: true } }));
 
@@ -388,6 +391,28 @@ export async function activate(context: vscode.ExtensionContext): Promise<Explai
 		}
 	};
 	register('explainYourself.generate', () => startGeneration({ kind: 'auto' }));
+	register('explainYourself.runReviewers', () => startGeneration({ kind: 'reviewers' }, false));
+	register('explainYourself.commit', () => commitPanel.show());
+
+	register('explainYourself.setReviewerMode', (mode: string) => config().update('reviewers', mode, vscode.ConfigurationTarget.Global));
+
+	register('explainYourself.editReviewers', async () => {
+		const repo = requireRepo();
+		if (!repo) {
+			return;
+		}
+		// The config of the root repository, created with an example. Submodules can have their own.
+		const file = vscode.Uri.file(reviewersFile(repo.root));
+		try {
+			await vscode.workspace.fs.stat(file);
+		} catch {
+			const instructions = vscode.Uri.file(path.join(path.dirname(file.fsPath), 'reviewers', 'example.md'));
+			await vscode.workspace.fs.createDirectory(vscode.Uri.file(path.dirname(instructions.fsPath)));
+			await vscode.workspace.fs.writeFile(file, Buffer.from(REVIEWERS_TEMPLATE, 'utf8'));
+			await vscode.workspace.fs.writeFile(instructions, Buffer.from(REVIEWER_INSTRUCTIONS_TEMPLATE, 'utf8'));
+		}
+		await vscode.window.showTextDocument(file);
+	});
 	register('explainYourself.updateReview', () => startGeneration({ kind: 'update' }));
 	register('explainYourself.generateFresh', () => startGeneration({ kind: 'fresh' }));
 	// Asks for the session even when the setting says not to.
@@ -455,8 +480,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<Explai
 		if (!found) {
 			return;
 		}
-		// Pick the next section before staging: the next one in review order that still has unstaged changes.
-		const all = (state.review?.categories ?? []).flatMap((c) => c.sections);
+		// Pick the next section before staging: the next one the active view lists that still has unstaged changes.
+		const all = state.sectionsInViewOrder();
 		const index = all.indexOf(found.section);
 		const next = [...all.slice(index + 1), ...all.slice(0, index)].find((s) => state.sectionStatus(s) === 'pending');
 		await stageSections([found.section], `${uiTerms(state.repo).stage} section "${found.section.title}"`);

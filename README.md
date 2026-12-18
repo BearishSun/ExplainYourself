@@ -6,7 +6,9 @@ An AI-assisted code review helper tool for VS Code. Before you commit, Claude or
 
 - **Changes grouped for reading.** The agent sorts the change set into categories, each with what the code did before and what it does now. Categories and sections go from the easiest to review to the hardest, with tests last.
 - **Summaries next to the code.** Each relevant region of code is a section with a summary, shown in the panel and above the code in VS Code's own diff editor. Long methods get a short note above each part.
-- **Review findings.** Each category and section lists what a careful reviewer would push back on: hacks, duplication, layering problems, outdated documentation, performance traps, and breaks of your `CLAUDE.md` / `AGENTS.md` conventions. The rules are editable.
+- **Review findings.** Each category and section lists what a careful reviewer would push back on: bugs, hacks, duplication, layering problems, outdated documentation, performance traps, and breaks of your `CLAUDE.md` / `AGENTS.md` conventions. Each finding has a severity, shown as a green, orange or red icon. The rules are editable.
+- **Read less.** Each category lists what needs a human first, under **High importance**: public API and architecture, critical and medium findings, code an agent asks you to read, and a small random sample of the implementation. Reviewer agents check the rest, one per area of your code base, with instructions and a level of scrutiny you set per folder.
+- **Commit from the review.** The review agent writes the commit message in the style of your history. One commit goes to every submodule with staged changes, the first line records how much you reviewed, and files left unstaged are listed so none is missed.
 - **Fast staging with undo.** Stage a section, a category, a hunk or selected lines with one click or `Ctrl+Alt+S`. `Ctrl+Alt+Z` undoes any of them.
 - **Nothing slips through.** A progress grid shows what is reviewed and staged. The agent is asked to cover any changed lines its review missed, and changes still without a section are listed separately.
 - **Context from the session that wrote the code.** Pick the Claude Code or Codex session that made the changes, ranked by how much of the uncommitted code it wrote, and the review agent continues from a fork of it, so it knows why the code changed.
@@ -24,6 +26,8 @@ An AI-assisted code review helper tool for VS Code. Before you commit, Claude or
 3. Open a category, then click a section to see its code in the diff.
 4. Stage what you accept: **Stage** on a section, **Stage all** on a category, the **Stage hunk** buttons in the diff, or `Ctrl+Alt+S` for the selected lines.
 5. After you edit the code, **Update review** re-reviews only the sections your edits touch, and any new code.
+6. To read only the API and what the agents flag, read the **High importance** sections at the top of each category. **Stage all** on the category accepts the implementation behind it.
+7. **Commit…** opens the commit window with a suggested message.
 
 For a Perforce workspace, click **Open Perforce Changelist…** in the panel (or **Change…** next to the repository name) and pick a pending changelist. Everything works as above; **Reviewed** replaces **Stage**. For a changelist with shelved files, each new review asks whether to review only the changes made since shelving, or the whole changelist.
 
@@ -33,7 +37,7 @@ For a Perforce workspace, click **Open Perforce Changelist…** in the panel (or
 | `Ctrl+Alt+Z` / `Ctrl+Alt+Y` | Undo / redo the last stage or unstage. |
 | `Ctrl+Alt+O` | Jump to the related section, such as a method's declaration and its definition. |
 
-**Rules** in the panel opens the review rules for editing. Settings are under `explainYourself.*`; the most useful are the models: `explainYourself.model` for Claude (default `claude-sonnet-5-5`) and `explainYourself.codexModel` for Codex, also under **▾** next to **Generate review**. A review runs in the agent of the session it continues, with that agent's model.
+**Rules** in the panel opens the review rules for editing, and **Reviewers** the reviewer agents: which one checks which folders, and how closely. Settings are under `explainYourself.*`; the most useful are the models: `explainYourself.model` for Claude (default `claude-sonnet-5-5`) and `explainYourself.codexModel` for Codex, also under **▾** next to **Generate review**. A review runs in the agent of the session it continues, with that agent's model.
 
 The [guide](docs/GUIDE.md) describes every feature in detail: review rules, submodules, how sections follow later edits, where the context comes from, all settings, development and publishing.
 

@@ -1,6 +1,7 @@
 import { promises as fs } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import type { Scrutiny } from './reviewers';
 
 /** What the review agent checks the changes against, besides understanding them. */
 export interface ReviewGuidance {
@@ -8,6 +9,8 @@ export interface ReviewGuidance {
 	rules: string;
 	/** Repository-relative paths of instruction files for coding agents (CLAUDE.md, AGENTS.md) that apply to the changes. */
 	instructions: string[];
+	/** Scrutiny of the changed files that the reviewer config rates other than medium. */
+	scrutiny?: ReadonlyMap<string, Scrutiny>;
 }
 
 /** Rules used when neither the repository nor the user has a rules file. */
@@ -30,6 +33,7 @@ export const DEFAULT_REVIEW_RULES = `Check the changes against these rules. Each
 - **Smell**: dead code, unused parameters, needless indirection, abbreviated names.
 
 ### Other findings
+- **Bug**: code that is wrong and will misbehave: a logic error, a crash, a race, a leak, lost or corrupted data, callers the change breaks. Say when it happens.
 - **Risk**: risky edge cases, and changed behavior that callers rely on. List these after the findings above.
 - Do not mention missing tests.
 `;

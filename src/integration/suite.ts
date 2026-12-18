@@ -159,7 +159,7 @@ export async function run(): Promise<void> {
 					oldBehavior: 'Plain lines.',
 					newBehavior: 'Some lines say **changed**.',
 					sections: [
-						{ id: 'c1s1', file: 'a.txt', title: 'Fifth line', summary: 'Line five now says `changed`.', newRange: { start: 4, end: 6 }, group: 'pair' },
+						{ id: 'c1s1', file: 'a.txt', title: 'Fifth line', summary: 'Line five now says `changed`.', newRange: { start: 4, end: 6 }, group: 'pair', api: true },
 						{ id: 'c1s2', file: 'a.txt', title: 'Twentieth line', summary: 'Line twenty changed too.', newRange: { start: 19, end: 21 }, notes: [{ line: 20, text: 'The changed line.' }] }
 					]
 				},
@@ -175,7 +175,17 @@ export async function run(): Promise<void> {
 					title: 'Rewrite',
 					oldBehavior: 'Old block.',
 					newBehavior: 'New block.',
-					sections: [{ id: 'c3s1', file: 'a.txt', title: 'Block 18-22', summary: 'Rewritten block.', newRange: { start: 18, end: 22 } }]
+					sections: [
+						{
+							id: 'c3s1',
+							file: 'a.txt',
+							title: 'Block 18-22',
+							summary: 'Rewritten block.',
+							newRange: { start: 18, end: 22 },
+							api: false,
+							concerns: [{ tag: 'Bug', severity: 'critical', text: 'Breaks.', source: 'general' }]
+						}
+					]
 				},
 				{
 					id: 'c4',
@@ -192,6 +202,17 @@ export async function run(): Promise<void> {
 		await waitFor(() => state.review && state.uncovered.length > 0, 'review load');
 		check(state.uncovered.length === 1 && state.uncovered[0].line === 26, `one uncovered change at line 26 (got ${JSON.stringify(state.uncovered)})`);
 		check(state.sectionStatus(state.findSection('c1s2')!.section) === 'pending', 'section pending before staging');
+
+		// The sections of high importance are the API section, the one with a critical finding, and a sample of the rest: one
+		// of the three other sections, as each holds more than 8% of their lines.
+		const focused = [...state.focusReasons().keys()];
+		check(focused.length === 3 && focused.includes('c1s1') && focused.includes('c3s1'), `of high importance are the API, the critical and one sampled section (${focused})`);
+		check(state.sectionsInViewOrder().map((s) => s.id).join() === 'c1s1,c1s2,c2s1,c3s1,c4s1', 'every section is listed, those of high importance in a category first');
+		const stageButtons = (buttons: string[]) => buttons.filter((b) => b === 'Stage').length;
+		const reviewButtons = await waitFor(() => (stageButtons(api.reviewView.renderedButtons) === 5 ? api.reviewView.renderedButtons : undefined), 'review rendered', 5000).catch(
+			() => api.reviewView.renderedButtons
+		);
+		check(reviewButtons.includes('Commit…') && stageButtons(reviewButtons) === 5, `the panel lists every section and offers the commit (${JSON.stringify(reviewButtons)})`);
 
 		// Stage all for changes no section covers stages exactly those lines, as one undo step.
 		const cachedLines = () => git('diff', '--cached', '--', 'a.txt').split('\n').filter((l) => /^[+-](?![+-])/.test(l)).length;

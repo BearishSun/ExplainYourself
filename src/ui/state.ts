@@ -6,9 +6,11 @@ import { AgentPaths, AgentProgress, AgentRun } from '../core/agent';
 import { LineMap } from '../core/anchors';
 import { loadFullDiff } from '../core/changes';
 import { Explanation, ExplainRequest, sectionListing } from '../core/explain';
-import { deriveOldRange, findCoverage, sectionStatus, SectionStatus, UncoveredChange } from '../core/coverage';
+import { changedLines, deriveOldRange, findCoverage, sectionStatus, SectionStatus, UncoveredChange } from '../core/coverage';
+import { focusFirst, FocusReason, focusSections } from '../core/focus';
+import { loadReviewerConfig, ReviewerConfig } from '../core/reviewers';
 import { FileDiff, LineRange } from '../core/diff';
-import { generateReview, GenerateOptions, GenerateSource } from '../core/generate';
+import { generateReview, GenerateOptions, GenerateSource, ReviewerMode } from '../core/generate';
 import { migrateRepositoryData } from '../core/legacy';
 import { P4Base, P4Shadow } from '../core/p4shadow';
 import { adoptSnapshot, computeFingerprints, DELETED, loadReview, Review, ReviewCategory, ReviewSection, reviewDir, saveReview, SectionNote } from '../core/review';
@@ -19,6 +21,8 @@ import { config, log } from './util';
 function changeSection(change: UncoveredChange, id: string): ReviewSection {
 	return { id, file: change.file, title: `${change.file}:${change.line}`, summary: '', newRange: change.newRange, oldRange: change.oldRange };
 }
+
+
 
 /** Largest untracked file whose lines are checked for coverage one by one. */
 const UNTRACKED_TEXT_LIMIT = 2 * 1024 * 1024;
@@ -45,7 +49,10 @@ export class AppState implements vscode.Disposable {
 	generation?: GenerationState;
 	/** Messages of the last sync of an open Perforce changelist. */
 	p4Warnings: string[] = [];
+	/** Reviewers and scrutiny of the open repository, as of the last time the review was loaded. */
+	reviewerConfig?: ReviewerConfig;
 	private syncing = false;
+
 
 	/** Section ranges and note lines moved along with edits made since the review was written. */
 	private readonly newRanges = new Map<string, LineRange | undefined>();
@@ -82,6 +89,24 @@ export class AppState implements vscode.Disposable {
 		this.repoEmitter.dispose();
 		this.reviewEmitter.dispose();
 		this.generationEmitter.dispose();
+	}
+
+
+	/** Number of lines a section changes, as the diff stands now. */
+	changedLines(section: ReviewSection): { added: number; removed: number; changed: number } {
+		return changedLines(this.fullDiffs.get(section.file), this.newRange(section), section.oldRange);
+	}
+
+	/** The sections that need a human most, each with the reasons why. Every category lists its own first. */
+	focusReasons(): Map<string, FocusReason[]> {
+		const review = this.review;
+		return review ? focusSections(review, (s) => this.changedLines(s).changed, config().get<number>('spotCheckPercent', 8)) : new Map();
+	}
+
+	/** The review's sections in the order the panel lists them: category by category, the sections of high importance of each first. */
+	sectionsInViewOrder(): ReviewSection[] {
+		const reasons = this.focusReasons();
+		return (this.review?.categories ?? []).flatMap((c) => focusFirst(c.sections, reasons));
 	}
 
 	async openRepository(dir: string): Promise<void> {
@@ -254,6 +279,7 @@ export class AppState implements vscode.Disposable {
 		}
 		const repo = this.repo;
 		const review = (await loadReview(repo.gitDir)) ?? undefined;
+		const reviewerConfig = await loadReviewerConfig(repo.parts().map((p) => ({ prefix: p.prefix, root: p.repo.root }))).catch(() => undefined);
 		const snapshots = new Map<string, string>();
 		for (const file of new Set(review?.categories.flatMap((c) => c.sections.map((s) => s.file)))) {
 			const fp = review!.fingerprints[file];
@@ -263,6 +289,7 @@ export class AppState implements vscode.Disposable {
 			}
 		}
 		this.review = review;
+		this.reviewerConfig = reviewerConfig;
 		this.newRanges.clear();
 		this.noteLines.clear();
 		this.snapshots.clear();
@@ -433,6 +460,18 @@ export class AppState implements vscode.Disposable {
 		await this.reloadReview();
 	}
 
+	/** Adds what an agent run on behalf of the review cost to the review, and remembers the session when the review has none. */
+	async addReviewCost(costUsd: number | undefined, sessionId?: string): Promise<void> {
+		const repo = this.repo;
+		const review = this.review;
+		if (!repo || !review || (!costUsd && (!sessionId || review.source.reviewSessionId))) {
+			return;
+		}
+		review.source.costUsd = (review.source.costUsd ?? 0) + (costUsd ?? 0) || undefined;
+		review.source.reviewSessionId ??= sessionId;
+		await saveReview(repo.gitDir, review);
+	}
+
 	/** HEAD path of a section's file (differs from the section's path after a rename), or null for new files. */
 	headPath(section: ReviewSection): string | null {
 		const diff = this.fullDiffs.get(section.file);
@@ -516,7 +555,8 @@ export class AppState implements vscode.Disposable {
 		}
 		let upToDate = false;
 
-		const state: GenerationState = { log: [], done: false };
+		// A reviewer pass leaves the review on screen, like the passes that follow a new review.
+		const state: GenerationState = { log: [], done: false, followUp: source.kind === 'reviewers' };
 		this.generation = state;
 		this.generationEmitter.fire();
 		try {
@@ -524,6 +564,7 @@ export class AppState implements vscode.Disposable {
 				paths,
 				models: agentModels(),
 				newAgent: newAgent(),
+				reviewers: config().get<ReviewerMode>('reviewers', 'always'),
 				source,
 				sessionMaxAgeDays: config().get<number>('sessionSearchDays', 14),
 				onProgress: (p) => {

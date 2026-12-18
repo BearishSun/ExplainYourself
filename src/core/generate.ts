@@ -6,7 +6,8 @@ import { snapSections } from './coverage';
 import { buildPrompt, buildRepairPrompt, buildUpdatePrompt, UpdatedFile, UpdateMode } from './prompt';
 import { coverageGaps, longSections, renderRepair } from './repair';
 import { computeFingerprints, countFileLines, saveSnapshots, loadReview, mergeUpdate, normalizeReview, Review, reviewDir, reviewPath, saveReview, UPDATE_SCHEMA } from './review';
-import { loadGuidance } from './guidance';
+import { loadGuidance, ReviewGuidance } from './guidance';
+import { applyReviewerOutcomes, assignFile, loadReviewerConfig, planReviewers, ReviewerConfig, ReviewerTask, runReviewers, Scrutiny } from './reviewers';
 import { needsAgent, planUpdate, renderUpdate, UpdatePlan } from './update';
 import { findSessions, SessionCandidate } from './sessions';
 import { vcsTerms } from './vcs';
@@ -18,9 +19,15 @@ function savePrompt(repo: Workspace, prompt: string): string {
 	return prompt;
 }
 
-export type GenerateSource = { kind: 'auto' } | { kind: 'fresh' } | { kind: 'session'; session: SessionCandidate } | { kind: 'update' };
+/** `reviewers` runs the reviewer agents again over the current review, without writing a new one. */
+export type GenerateSource = { kind: 'auto' } | { kind: 'fresh' } | { kind: 'session'; session: SessionCandidate } | { kind: 'update' } | { kind: 'reviewers' };
+
+/** When reviewer agents check the implementation: after new reviews and updates, after new reviews only, or never. */
+export type ReviewerMode = 'always' | 'newReviews' | 'off';
 
 export interface GenerateOptions {
+	/** Defaults to 'always'. */
+	reviewers?: ReviewerMode;
 	paths: AgentPaths;
 	/** The model of each agent. A review runs in the agent of the session it forks or the review it updates. */
 	models: AgentModels;
@@ -56,6 +63,44 @@ export interface GenerateResult {
 
 function lineCounter(repo: Workspace) {
 	return (file: string) => countFileLines(repo.absPath(file));
+}
+
+/**
+ * What reviews of a workspace go by: the review rules, and the reviewer config of its repositories with the
+ * scrutiny it gives `files`.
+ */
+export async function loadReviewSetup(repo: Workspace, files: readonly string[]): Promise<{ guidance: ReviewGuidance; reviewers: ReviewerConfig }> {
+	const reviewers = await loadReviewerConfig(repo.parts().map((p) => ({ prefix: p.prefix, root: p.repo.root })));
+	const scrutiny = new Map<string, Scrutiny>();
+	for (const file of files) {
+		const level = assignFile(reviewers, file).scrutiny;
+		if (level !== 'medium') {
+			scrutiny.set(file, level);
+		}
+	}
+	return { guidance: { ...(await loadGuidance(repo.root, files)), scrutiny }, reviewers };
+}
+
+/** The reviewer agents to run over the given files of a change set. Binary files have nothing to read. */
+function reviewerTasks(config: ReviewerConfig, changes: ChangeSet, files?: ReadonlySet<string>): ReviewerTask[] {
+	return planReviewers(config, changes.files.filter((f) => f.status !== 'binary' && (!files || files.has(f.path))).map((f) => f.path));
+}
+
+/**
+ * Collects the agents of a pass that runs several at once, and hands the caller one handle that cancels all of
+ * them that still run.
+ */
+function runGroup(onStart: GenerateOptions['onStart']): (run: AgentRun) => void {
+	const active = new Set<AgentRun>();
+	return (run) => {
+		active.add(run);
+		run.result.catch(() => undefined).then(() => active.delete(run));
+		onStart?.({ result: run.result, cancel: () => [...active].forEach((r) => r.cancel()) });
+	};
+}
+
+function reviewerNames(tasks: readonly ReviewerTask[]): string {
+	return tasks.map((t) => `${t.reviewer.name} (${t.files.length} file${t.files.length === 1 ? '' : 's'})`).join(', ');
 }
 
 /** Records what the review covers (change set, file fingerprints and copies of the reviewed files) and saves it. */
@@ -155,12 +200,15 @@ function canFork(session: SessionCandidate, paths: AgentPaths): boolean {
 /** Builds the change set, picks the context source, runs the agent and saves the review. */
 export async function generateReview(repo: Workspace, options: GenerateOptions): Promise<GenerateResult> {
 	const noChanges = () => new Error(repo.p4?.base === 'shelf' ? 'Nothing changed since the files were shelved.' : 'There are no changes to review.');
-	if (options.source.kind !== 'update') {
+	if (options.source.kind !== 'update' && options.source.kind !== 'reviewers') {
 		await options.chooseBase?.();
 	}
 	options.onProgress({ kind: 'status', message: 'Collecting changes…' });
 	let changes = await buildChangeSet(repo);
 
+	if (options.source.kind === 'reviewers') {
+		return rerunReviewers(repo, changes, options);
+	}
 	if (options.source.kind === 'update') {
 		if (changes.files.length === 0) {
 			throw noChanges();
@@ -213,7 +261,7 @@ export async function generateReview(repo: Workspace, options: GenerateOptions):
 		candidates = [chosen, ...candidates.filter((c) => c !== chosen)];
 	}
 
-	const guidance = await loadGuidance(repo.root, changes.files.map((f) => f.path));
+	const { guidance, reviewers } = await loadReviewSetup(repo, changes.files.map((f) => f.path));
 	const prompt = buildPrompt(repo.root, changes, session ? { kind: 'session' } : { kind: 'fresh', sessions: candidates }, guidance);
 	options.onProgress({
 		kind: 'status',
@@ -250,19 +298,71 @@ export async function generateReview(repo: Workspace, options: GenerateOptions):
 		model: result.model ?? options.models[agent],
 		costUsd: result.costUsd
 	});
+	parsed.warnings.push(...reviewers.warnings);
 	await saveWithSnapshot(repo, changes, parsed.review);
-	if (coverageGaps(parsed.review, changes).length === 0 && longSections(parsed.review, changes).length === 0) {
+	const tasks = (options.reviewers ?? 'always') === 'off' ? [] : reviewerTasks(reviewers, changes);
+	const incomplete = coverageGaps(parsed.review, changes).length > 0 || longSections(parsed.review, changes).length > 0;
+	if (!incomplete && tasks.length === 0) {
 		return parsed;
 	}
 
-	// The reviewer can start on the first pass while the review session fixes what it left.
+	// The reviewer can start on the first pass while the review session fixes what it left, and while the
+	// reviewer agents check the implementation. They report by file and line, so they do not wait for the fixes.
 	await options.onReview?.(parsed.review);
-	const repaired = await repairReview(repo, changes, parsed, options);
+	const onStart = runGroup(options.onStart);
+	if (tasks.length > 0) {
+		options.onProgress({ kind: 'status', message: `Checking the implementation: ${reviewerNames(tasks)}…` });
+	}
+	const reviewing = runReviewers(repo, changes, parsed.review, tasks, guidance, { paths: options.paths, models: options.models, agent, onProgress: options.onProgress, onStart });
+	const repaired = incomplete ? await repairReview(repo, changes, parsed, { ...options, onStart }) : parsed;
 	if (repaired.review !== parsed.review) {
 		// Positions are in the files as of the first pass; its snapshot moves them along with later edits.
 		await saveReview(repo.gitDir, repaired.review);
+		if (tasks.length > 0) {
+			await options.onReview?.(repaired.review);
+		}
 	}
-	return repaired;
+	return finishReviewers(repo, repaired, await reviewing);
+}
+
+/** Merges what the reviewer agents reported into the review and saves it. */
+async function finishReviewers(repo: Workspace, result: GenerateResult, outcomes: Awaited<ReturnType<typeof runReviewers>>): Promise<GenerateResult> {
+	if (outcomes.length > 0) {
+		result.warnings.push(...applyReviewerOutcomes(result.review, repo.root, outcomes));
+		await saveReview(repo.gitDir, result.review);
+	}
+	return result;
+}
+
+/**
+ * Runs every reviewer agent again over the whole change set, in place of the findings they reported before:
+ * for when their instructions changed. The review itself stays as it is, so it has to be up to date.
+ */
+async function rerunReviewers(repo: Workspace, changes: ChangeSet, options: GenerateOptions): Promise<GenerateResult> {
+	const review = await loadReview(repo.gitDir);
+	if (!review) {
+		throw new Error('There is no review yet. Generate one first.');
+	}
+	const delta = await reviewDelta(repo, review, changes);
+	if (!delta || delta.length > 0) {
+		throw new Error('Files changed since the review was written. Update the review first; that runs the reviewers too.');
+	}
+	const { guidance, reviewers } = await loadReviewSetup(repo, changes.files.map((f) => f.path));
+	const tasks = reviewerTasks(reviewers, changes);
+	if (tasks.length === 0) {
+		throw new Error('The reviewer config assigns no reviewer to the changed files.');
+	}
+	// Reviewers that no longer have files leave with their findings.
+	const kept = new Set(tasks.map((t) => t.reviewer.id));
+	for (const item of review.categories.flatMap((c) => [c, ...c.sections])) {
+		const concerns = (item.concerns ?? []).filter((c) => !c.source || kept.has(c.source));
+		item.concerns = concerns.length > 0 ? concerns : undefined;
+	}
+	review.reviewers = undefined;
+	options.onProgress({ kind: 'status', message: `Checking the implementation: ${reviewerNames(tasks)}…` });
+	const agent = availableAgent(review.source.agent ?? options.newAgent, options.paths);
+	const outcomes = await runReviewers(repo, changes, review, tasks, guidance, { paths: options.paths, models: options.models, agent, onProgress: options.onProgress, onStart: runGroup(options.onStart) });
+	return finishReviewers(repo, { review, warnings: [...reviewers.warnings] }, outcomes);
 }
 
 /**
@@ -352,7 +452,7 @@ async function updateReview(repo: Workspace, changes: ChangeSet, previous: Revie
 		.filter(Boolean)
 		.join(', ');
 
-	const guidance = await loadGuidance(repo.root, files.map((f) => f.path));
+	const { guidance, reviewers } = await loadReviewSetup(repo, changes.files.map((f) => f.path));
 	// The review's agent updates it; when its CLI is gone, the other one starts over from the review file.
 	const agent = availableAgent(previous.source.agent ?? 'claude', options.paths);
 	const run = async (resume: boolean) => {
@@ -395,7 +495,7 @@ async function updateReview(repo: Workspace, changes: ChangeSet, previous: Revie
 
 	options.onProgress({ kind: 'status', message: 'Merging the update…' });
 	const { result, cwd } = outcome;
-	return finishUpdate(repo, changes, plan, result.output, {
+	const updated = await finishUpdate(repo, changes, plan, result.output, {
 		...previous.source,
 		agent,
 		reviewSessionId: result.sessionId ?? (resumed ? previous.source.reviewSessionId : undefined),
@@ -403,4 +503,23 @@ async function updateReview(repo: Workspace, changes: ChangeSet, previous: Revie
 		model: result.model ?? options.models[agent] ?? (resumed ? previous.source.model : undefined),
 		costUsd: (previous.source.costUsd ?? 0) + (result.costUsd ?? 0)
 	});
+	updated.warnings.push(...reviewers.warnings);
+
+	// The reviewers check the files that changed again; each continues its own session, which knows the rest.
+	const edited = new Set(files.filter((f) => f.reason !== 'removed').map((f) => f.path));
+	const tasks = (options.reviewers ?? 'always') === 'always' ? reviewerTasks(reviewers, changes, edited) : [];
+	if (tasks.length === 0) {
+		return updated;
+	}
+	await options.onReview?.(updated.review);
+	options.onProgress({ kind: 'status', message: `Checking the edited files: ${reviewerNames(tasks)}…` });
+	const outcomes = await runReviewers(repo, changes, updated.review, tasks, guidance, {
+		paths: options.paths,
+		models: options.models,
+		agent,
+		onProgress: options.onProgress,
+		onStart: runGroup(options.onStart),
+		update: { previous: previous.reviewers ?? [], updateFile }
+	});
+	return finishReviewers(repo, updated, outcomes);
 }

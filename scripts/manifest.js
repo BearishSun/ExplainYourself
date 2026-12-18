@@ -44,6 +44,10 @@ pkg.contributes = {
 		cmd('explainYourself.setSubmodules', 'Set Submodules to Review'),
 		cmd('explainYourself.showPrompt', 'Show Last Prompt Sent to the Agent'),
 		cmd('explainYourself.editReviewRules', 'Edit Review Rules'),
+		cmd('explainYourself.editReviewers', 'Edit Reviewers (Areas, Scrutiny and Reviewer Agents)'),
+		cmd('explainYourself.runReviewers', 'Run the Reviewer Agents Again'),
+		cmd('explainYourself.commit', 'Commit Staged Changes…', 'git-commit'),
+		cmd('explainYourself.setReviewerMode', 'Set When Reviewer Agents Run'),
 		cmd('explainYourself.stageUncovered', 'Stage Changes Not Covered by the Review'),
 		cmd('explainYourself.stageSection', 'Stage Section', 'check'),
 		// The same command without an icon: comment title bars then show its name, a larger target than an icon.
@@ -71,15 +75,19 @@ pkg.contributes = {
 		cmd('explainYourself.setNewAgent', 'Set Agent for New Reviews')
 	],
 	menus: {
-		commandPalette: ['generateFromSession', 'generateFresh', 'useInSession', 'compareSection', 'openSection','openDiff', 'openDiffAt', 'stageHunk', 'unstageHunk', 'stageCategory', 'setToggle', 'setModel', 'setNewAgent', 'stageSection', 'stageSectionLabel', 'markSectionReviewed', 'revealSection', 'explainSection', 'stageFile', 'unstageFile', 'setSubmodules'].map(
-			(c) => ({ command: `explainYourself.${c}`, when: 'false' })
-		),
+		commandPalette: [
+			...['generateFromSession', 'generateFresh', 'useInSession', 'compareSection', 'openSection','openDiff', 'openDiffAt', 'stageHunk', 'unstageHunk', 'stageCategory', 'setToggle', 'setModel', 'setNewAgent', 'stageSection', 'stageSectionLabel', 'markSectionReviewed', 'revealSection', 'explainSection', 'stageFile', 'unstageFile', 'setSubmodules', 'setReviewerMode'].map(
+				(c) => ({ command: `explainYourself.${c}`, when: 'false' })
+			),
+			{ command: 'explainYourself.commit', when: 'explainYourself.vcs == git' }
+		],
 		'view/title': [
 			{ command: 'explainYourself.undo', when: 'view == explainYourself.changes', group: 'navigation@1' },
 			{ command: 'explainYourself.redo', when: 'view == explainYourself.changes', group: 'navigation@2' },
 			{ command: 'explainYourself.refresh', when: 'view == explainYourself.changes', group: 'navigation@3' },
 			{ command: 'explainYourself.openRepository', when: 'view == explainYourself.changes', group: 'navigation@4' },
 			{ command: 'explainYourself.openP4Changelist', when: 'view == explainYourself.changes', group: 'navigation@5' },
+			{ command: 'explainYourself.commit', when: 'view == explainYourself.changes && explainYourself.vcs == git', group: 'navigation@0' },
 			{ command: 'explainYourself.undo', when: 'view == explainYourself.review', group: 'navigation@1' },
 			{ command: 'explainYourself.redo', when: 'view == explainYourself.review', group: 'navigation@2' },
 			{ command: 'explainYourself.toggleInline', when: 'view == explainYourself.review', group: 'navigation@3' },
@@ -147,6 +155,20 @@ pkg.contributes = {
 			'explainYourself.model': { type: 'string', default: 'claude-sonnet-5-5', description: 'Claude model for reviews that run in Claude Code: those that fork or continue a Claude Code session, and new reviews when explainYourself.newAgent is claude. For example "claude-sonnet-5-5" or "opus". Empty: the Claude Code default.' },
 			'explainYourself.codexModel': { type: 'string', default: '', description: 'Codex model for reviews that run in Codex: those that fork or continue a Codex session, and new reviews when explainYourself.newAgent is codex. For example "gpt-6.3-astra". Empty: the model of your Codex config.' },
 			'explainYourself.newAgent': { type: 'string', enum: ['claude', 'codex'], enumDescriptions: ['Claude Code', 'Codex'], default: 'claude', description: 'Agent for reviews that continue no session: a new agent, or no session wrote the changes. Reviews that fork a session run in that session\'s agent, and updates in the review\'s.' },
+			'explainYourself.reviewers': {
+				type: 'string',
+				enum: ['always', 'newReviews', 'off'],
+				enumDescriptions: ['After new reviews and after updates', 'After new reviews only', 'Never'],
+				default: 'always',
+				description: 'When reviewer agents check the implementation of the changes. Once the review is written, one agent starts per reviewer of .explainyourself/reviewers.json that has changed files, and a general one for the other files. They report findings with a severity; an update continues their sessions for the edited files.'
+			},
+			'explainYourself.spotCheckPercent': {
+				type: 'number',
+				default: 8,
+				minimum: 0,
+				maximum: 100,
+				description: 'Percentage of the changed implementation lines that the "High importance" region of the categories includes as a random sample, next to the public API and the code with findings. Read the sample to judge how well the reviewer agents do their job.'
+			},
 			'explainYourself.sessionSearchDays': { type: 'number', default: 14, description: 'How many days of Claude Code and Codex session transcripts to search for the session that wrote the changes.' },
 			'explainYourself.askForSession': { type: 'boolean', default: true, description: 'Before generating a review, choose which coding session writes it, or a new agent. The sessions that wrote the most of the uncommitted lines come first. Each session is forked by its own agent, Claude Code or Codex, with that agent\'s model. When off, the best session is used without asking, or a new agent starts when no session wrote any of the lines.' },
 			'explainYourself.diffAlgorithm': { type: 'string', enum: ['histogram', 'patience', 'myers', 'minimal'], default: 'histogram', description: 'Diff algorithm used to compute hunks.' },

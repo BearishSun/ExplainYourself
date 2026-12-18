@@ -53,10 +53,21 @@ Besides explaining the changes, the agent reports what a careful reviewer would 
 
 - architecture: **Black box**, **Leaky API**, **Separation**, **Layering**, **Generalization**, **Bolted on**, **Consistency**;
 - code smells: **Hack**, **Duplication**, **Docs**, **Performance**, **Smell**;
+- **Bug** for code that is wrong and will misbehave;
 - **Risk** for risky edge cases and changed behavior, after the rest;
 - **Convention** for changes that break the repository's own instructions.
 
-A finding about one section appears on that section: as the warning icon in the panel, and under **Check** in its summary in the diff. Findings that span sections appear under the category's **Check**.
+Each finding has a severity, which colors the warning icon of its section and the bullet of the finding:
+
+| Severity | Color | For |
+| --- | --- | --- |
+| low | green | documentation, naming, duplication, dead code and other problems of style |
+| medium | orange | performance, API and architecture problems, risky edge cases |
+| critical | red | an obvious break: a bug, a crash, a race, a leak, lost data, callers that no longer work |
+
+A yellow icon means **Read**: the agent found no problem, but asks you to read the code yourself, because it is hard to get right and costly when wrong, because the rest of the change depends on it, or because the agent could not verify it. The finding says why. It ranks between low and medium.
+
+A finding about one section appears on that section: as the warning icon in the panel, colored by its most severe finding, and under **Check** in its summary in the diff. Findings that span sections appear under the category's **Check**.
 
 The agent also reads the instruction files for coding agents that apply to the changed files: `CLAUDE.md`, `AGENTS.md` and `.claude/CLAUDE.md` in the repository root and in every directory on the way to a changed file.
 
@@ -66,7 +77,64 @@ The rules are a Markdown file you can edit. **Rules** in the panel, or **Explain
 2. `~/.explainyourself/review-rules.md`, your own rules for all repositories;
 3. the built-in defaults.
 
-Write each rule as a bullet that starts with its tag in bold, such as `- **Naming**: …`.
+Write each rule as a bullet that starts with its tag in bold, such as `- **Naming**: …`. A rules file written before the **Bug** rule existed still gets bugs reported; add the rule to say what counts as one in your code.
+
+## Reviewing less: sections of high importance
+
+Reading every changed line does not scale with how much code agents write. Each category therefore lists the sections that need you first, under the heading **High importance**, and leaves the rest of the implementation to the reviewer agents (next section). You can read only these sections and accept the rest with **Stage all** on the category, or read on into the other sections where you want to.
+
+A section is of high importance for one of these reasons:
+
+- **API**: the review agent marked it as public API or architecture: declarations in headers and interface files with their documentation, public data layouts and file formats, interfaces exposed to scripts, and the structure of the build. The agent splits sections at the boundary, so a section is either API or implementation: the public part of a class is one section, its private members another.
+- **Findings**: a section whose most severe finding is critical or medium (a red or orange warning icon), or that an agent asks you to read yourself (a yellow one).
+- **Sample**: a random sample of the remaining implementation, 8 % of its changed lines by default (`explainYourself.spotCheckPercent`). Read it to judge how well the reviewers do their job: if you find problems there that no finding mentions, tighten the [review rules](#review-rules) or the reviewers' instructions. The sample is the same every time you open a review, and a new review draws a new one.
+
+The remaining sections of the category follow under **Regular importance**. Both headings show how many of their sections are staged. A category whose sections are all of one kind shows only that heading. The progress grid and **Jump to the next section** follow this order: in each category, the sections of high importance first.
+
+Reviews written before sections were marked count headers and documentation files as API.
+
+## Reviewer agents
+
+The agent that writes the review explains the changes and checks them on the way. Once the review is shown, reviewer agents check the implementation in depth: one agent per reviewer that has changed files, a few at a time, while you already read. Each gets the files of its area, what the review says about them, and its own instructions, and reports findings with a severity. A slim bar shows their progress; **Implementation checked by …** under the overview then lists each reviewer with its verdict.
+
+Without any setup, one **General** reviewer checks all changed files for correctness (logic, lifetimes, concurrency, error paths, callers that were not updated) and against the review rules. `.explainyourself/reviewers.json` in a repository assigns folders to specialized reviewers and says how much each folder matters. **Reviewers** in the panel, or **ExplainYourself: Edit Reviewers**, opens it, with an example the first time.
+
+```json
+{
+	"reviewers": {
+		"gpu-backend": { "name": "GPU backends", "instructions": "reviewers/gpu-backend.md" }
+	},
+	"areas": [
+		{ "paths": ["Source/Core"], "scrutiny": "medium" },
+		{ "paths": ["Source/Core/GpuBackend", "Source/Plugins/*GpuBackend"], "scrutiny": "high", "reviewer": "gpu-backend" },
+		{ "paths": ["Source/Tests", "**/ThirdParty"], "scrutiny": "low" },
+		{ "paths": ["**/Generated"], "reviewer": "none" }
+	]
+}
+```
+
+- **`reviewers`**: an id with a display `name` and its `instructions`, a Markdown file relative to the `.explainyourself` folder: what the area is, where its main types live, the rules every change has to keep, what typically goes wrong, and what to check. An agent definition such as `../.claude/agents/rendering-expert.md` works too; its front matter is left out. A short `prompt` string can stand in for the file. Defining `general` adds instructions to the general reviewer.
+- **`areas`**: `paths` are relative to the repository, with forward slashes. A path matches that file or folder and everything below it; `*` matches inside one path segment, `**` across segments. `scrutiny` is `low`, `medium` (the default) or `high`. `reviewer` is a reviewer id, or `none` for code no reviewer agent should read, such as generated code. An area can set only one of the two.
+- Order matters, as in a `.gitignore` or `CODEOWNERS` file: for each file, the scrutiny and the reviewer each come from the last area that matches the file and sets it. List a folder before its sub-folders, and file name patterns such as `**/CMakeLists.txt` last. Files without a reviewer go to the general one.
+- **Scrutiny** decides how deep a reviewer looks. `high`: it reads every changed function and its callers, follows each changed path to its end, and asks you to read what it could not verify. `medium`: every changed function. `low`: it skims and reports only critical findings. The review agent sees the scrutiny too, and the panel shows it next to the file of a section.
+- Each reviewer is launched once per review, with all of its files, in the agent and with the model of the review.
+
+A submodule can have its own `.explainyourself/reviewers.json`, with paths relative to the submodule; it applies when the submodule is part of the review, and when it is opened on its own. A submodule's own areas come after those of the repository that contains it, as with nested `.gitignore` files: the submodule decides about its files, and the root's areas apply to what it says nothing about. A repository without a config uses `~/.explainyourself/reviewers.json` when that exists.
+
+**Update review** runs the reviewers again for the files that changed since the review: each continues its own session, checks whether its earlier findings in those files still hold, and looks at the edits. Their findings there are replaced; a finding you fixed disappears. **Run again** under **Implementation checked by …** runs every reviewer from scratch over the whole change set, for when you changed their instructions.
+
+`explainYourself.reviewers` (**Reviewers** under **▾**) says when they run: after reviews and updates, after new reviews only, or never. Each reviewer is one more agent run, so a review with three reviewers costs noticeably more than one without. Reviews written from inside a Claude session with `/explain-yourself` get no reviewer pass; **Run again** adds one.
+
+## Committing
+
+**Commit…** in the panel, or the commit button in the title bar of **Changes**, opens the commit window. It commits what is staged, in the repository and in every submodule that has staged changes, with one message.
+
+- **Message.** The review agent writes it: the review session continues, so it knows what the change does, and reads your recent commit messages for the style, such as the category word a first line starts with and whether further lines follow as a list. Without a review, a new agent reads the staged changes. You can type or edit the message while the agent works; a suggestion never overwrites what you typed, and **Write a new suggestion** asks again.
+- **Reviewed by you.** How much of the change you read: **Full**, **Partial**, **Architecture** (only the API and architecture) or **None**. The choice goes to the end of the first line as `[review: full]`, `[review: partial]`, `[review: arch]` or `[review: none]`, and is remembered for the next commit. The window shows the first line as it will be committed.
+- **What the commit takes.** Per repository: the staged files, and the submodules whose commit it records. A repository above a submodule that gets a commit records the submodule's new commit, whether you staged that or not, and so does one whose submodule moved to another commit earlier. Submodules are committed first, then the repositories that hold them.
+- **What stays behind.** Files with unstaged changes are listed per repository in a warning box, with **Stage all**, and counted next to the Commit button, so that none is left out by accident. Untracked files count.
+
+If a commit fails in one repository, for example in a hook, the repositories above it are not committed, and the window says which ones were. After a commit that leaves no changes, the review is put aside (`.git/explainyourself/review.committed.json`) and the panel is ready for the next change set. Perforce changelists are submitted with p4, not from here.
 
 
 ## When files change after the review
@@ -157,6 +225,8 @@ Review sessions show up in Codex's session list, like Claude Code review session
 | `explainYourself.model` | `claude-sonnet-5-5` | Claude model for reviews that run in Claude Code, e.g. `opus`. Empty: the Claude Code default. Also under **▾** next to the Generate button. |
 | `explainYourself.codexModel` | (Codex config) | Codex model for reviews that run in Codex, e.g. `gpt-6.3-astra`. |
 | `explainYourself.newAgent` | `claude` | Agent for reviews that continue no session: `claude` or `codex`. |
+| `explainYourself.reviewers` | `always` | When reviewer agents check the implementation: `always` (after reviews and updates), `newReviews` or `off`. See [Reviewer agents](#reviewer-agents). |
+| `explainYourself.spotCheckPercent` | 8 | Percentage of the changed implementation lines that the sections of high importance include as a random sample. |
 | `explainYourself.claudePath` | (auto) | Path to `claude`. |
 | `explainYourself.codexPath` | (auto) | Path to `codex`. Empty: the newest of `codex` on PATH and the Codex app's. |
 | `explainYourself.p4Path`, `p4Client` | (auto) | Path to `p4`, and the Perforce client workspace when p4's own settings should not decide. |
@@ -181,6 +251,7 @@ npm test                   # unit tests against temporary git repositories
 npm run test:integration   # runs the extension in a separate VS Code instance with a throwaway profile
 node scripts/e2e-generate.js sonnet   # real review generation on a scratch repository (uses your Claude account)
 node scripts/e2e-long.js gpt-6-luna  # the same with a Codex model, in Codex (CODEX_PATH picks the CLI)
+node scripts/e2e-reviewers.js sonnet  # a review with reviewer agents, an update, and a commit with a suggested message
 ```
 
 `src/core` has no VS Code dependency: git access, diff parsing, staging, the session finder, the prompt, and the agent runner. `src/ui` holds the VS Code integration.

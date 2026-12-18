@@ -2,7 +2,7 @@
   "name": "explain-yourself",
   "displayName": "Explain Yourself: AI Code Review Assistant",
   "description": "AI-assisted code review helper tool: Claude explains your uncommitted changes category by category and flags code smells, and you stage hunks and lines as you accept them.",
-  "version": "0.1.33",
+  "version": "0.2.0",
   "publisher": "MarkoPintera",
   "license": "MIT",
   "repository": {
@@ -217,6 +217,27 @@
         "category": "ExplainYourself"
       },
       {
+        "command": "explainYourself.editReviewers",
+        "title": "Edit Reviewers (Areas, Scrutiny and Reviewer Agents)",
+        "category": "ExplainYourself"
+      },
+      {
+        "command": "explainYourself.runReviewers",
+        "title": "Run the Reviewer Agents Again",
+        "category": "ExplainYourself"
+      },
+      {
+        "command": "explainYourself.commit",
+        "title": "Commit Staged Changes…",
+        "category": "ExplainYourself",
+        "icon": "$(git-commit)"
+      },
+      {
+        "command": "explainYourself.setReviewerMode",
+        "title": "Set When Reviewer Agents Run",
+        "category": "ExplainYourself"
+      },
+      {
         "command": "explainYourself.stageUncovered",
         "title": "Stage Changes Not Covered by the Review",
         "category": "ExplainYourself"
@@ -426,6 +447,14 @@
         {
           "command": "explainYourself.setSubmodules",
           "when": "false"
+        },
+        {
+          "command": "explainYourself.setReviewerMode",
+          "when": "false"
+        },
+        {
+          "command": "explainYourself.commit",
+          "when": "explainYourself.vcs == git"
         }
       ],
       "view/title": [
@@ -453,6 +482,11 @@
           "command": "explainYourself.openP4Changelist",
           "when": "view == explainYourself.changes",
           "group": "navigation@5"
+        },
+        {
+          "command": "explainYourself.commit",
+          "when": "view == explainYourself.changes && explainYourself.vcs == git",
+          "group": "navigation@0"
         },
         {
           "command": "explainYourself.undo",
@@ -673,6 +707,28 @@
           ],
           "default": "claude",
           "description": "Agent for reviews that continue no session: a new agent, or no session wrote the changes. Reviews that fork a session run in that session's agent, and updates in the review's."
+        },
+        "explainYourself.reviewers": {
+          "type": "string",
+          "enum": [
+            "always",
+            "newReviews",
+            "off"
+          ],
+          "enumDescriptions": [
+            "After new reviews and after updates",
+            "After new reviews only",
+            "Never"
+          ],
+          "default": "always",
+          "description": "When reviewer agents check the implementation of the changes. Once the review is written, one agent starts per reviewer of .explainyourself/reviewers.json that has changed files, and a general one for the other files. They report findings with a severity; an update continues their sessions for the edited files."
+        },
+        "explainYourself.spotCheckPercent": {
+          "type": "number",
+          "default": 8,
+          "minimum": 0,
+          "maximum": 100,
+          "description": "Percentage of the changed implementation lines that the \"High importance\" region of the categories includes as a random sample, next to the public API and the code with findings. Read the sample to judge how well the reviewer agents do their job."
         },
         "explainYourself.sessionSearchDays": {
           "type": "number",

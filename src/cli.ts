@@ -12,8 +12,7 @@
 import { promises as fs } from 'fs';
 import * as path from 'path';
 import { buildChangeSet } from './core/changes';
-import { finishReview } from './core/generate';
-import { loadGuidance } from './core/guidance';
+import { finishReview, loadReviewSetup } from './core/generate';
 import { migrateRepositoryData } from './core/legacy';
 import { P4Base, P4Shadow } from './core/p4shadow';
 import { buildPrompt } from './core/prompt';
@@ -81,7 +80,7 @@ async function main(): Promise<number> {
 			return 1;
 		}
 		const submit = `node ${quote(__filename)} submit --repo ${quote(repo.root)}${change ? ` --p4-change ${change}` : ''}`;
-		const guidance = await loadGuidance(repo.root, changes.files.map((f) => f.path));
+		const { guidance } = await loadReviewSetup(repo, changes.files.map((f) => f.path));
 		console.log(buildPrompt(repo.root, changes, { kind: 'skill', outputFile: draft, submitCommand: submit }, guidance));
 		return 0;
 	}

@@ -141,7 +141,12 @@ details.category.done .cat-title { color: var(--vscode-descriptionForeground); t
 .section-title { font-weight: 600; }
 .section-name .effort, .cat-title .effort { display: inline-block; vertical-align: 1px; }
 .cat-title .effort { margin-left: 6px; }
-.concern-icon { display: inline-block; vertical-align: -2px; color: var(--vscode-editorWarning-foreground, #cca700); cursor: help; line-height: 0; }
+/* One color per level of a finding: green for low, yellow for code to read, orange for medium, red for critical. Fixed, like the size colors. */
+:root { --sev-low: #4caf50; --sev-read: #e6c229; --sev-medium: #f28c28; --sev-critical: #f2564b; }
+.concern-icon { display: inline-block; vertical-align: -2px; color: var(--sev-medium); cursor: help; line-height: 0; }
+.concern-icon.sev-low { color: var(--sev-low); }
+.concern-icon.sev-read { color: var(--sev-read); }
+.concern-icon.sev-critical { color: var(--sev-critical); }
 .concern-icon:focus { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
 #concern-tip {
 	display: none;
@@ -157,10 +162,17 @@ details.category.done .cat-title { color: var(--vscode-descriptionForeground); t
 	box-shadow: 0 2px 8px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.36));
 	pointer-events: none;
 }
-#concern-tip .tip-title { font-size: 0.85em; font-weight: 600; text-transform: uppercase; color: var(--vscode-editorWarning-foreground, #cca700); }
-/* Findings start with the tag of the rule they belong to. */
+#concern-tip .tip-title { font-size: 0.85em; font-weight: 600; text-transform: uppercase; color: var(--sev-medium); }
+#concern-tip .tip-title.sev-low { color: var(--sev-low); }
+#concern-tip .tip-title.sev-read { color: var(--sev-read); }
+#concern-tip .tip-title.sev-critical { color: var(--sev-critical); }
+/* Findings start with a bullet in the color of their level, then the tag of the rule they belong to. */
 .concern-list { margin: 2px 0; padding-left: 16px; }
 .concern-list li { margin: 3px 0; }
+.concern-list li::marker { color: var(--sev-medium); font-size: 1.25em; }
+.concern-list li.sev-low::marker { color: var(--sev-low); }
+.concern-list li.sev-read::marker { color: var(--sev-read); }
+.concern-list li.sev-critical::marker { color: var(--sev-critical); }
 .concern-list .tag {
 	display: inline-block;
 	padding: 0 5px;
@@ -210,4 +222,19 @@ details.category.done .cat-title { color: var(--vscode-descriptionForeground); t
 .uncovered > div { margin: 2px 0; }
 .badge { font-size: 0.8em; padding: 0 5px; border-radius: 8px; background: var(--vscode-badge-background); color: var(--vscode-badge-foreground); }
 .views { float: right; }
+
+/* Why a section is of high importance, next to its name. */
+.why { display: inline-block; padding: 0 5px; border-radius: 3px; font-size: 0.75em; font-weight: 600; line-height: 1.5; vertical-align: 1px; text-transform: uppercase; letter-spacing: 0.03em; border: 1px solid currentColor; }
+.why-api { color: var(--vscode-textLink-foreground); }
+
+.why-sample { color: var(--vscode-descriptionForeground); }
+
+.reviewers { margin: 6px 0 2px; }
+.reviewers > summary { cursor: pointer; }
+.reviewer { margin: 4px 0 6px 14px; }
 .nearby { cursor: help; }
+/* Headings of the two groups of sections inside a category: a full-width bar, the one of high importance in the accent color. */
+.region-head { display: flex; align-items: center; gap: 8px; margin: 14px 0 6px; padding: 5px 10px; border-radius: 3px; border-left: 4px solid var(--vscode-descriptionForeground); background: rgba(128, 128, 128, 0.14); font-size: 1.05em; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--vscode-foreground); cursor: default; }
+.region-head .count { margin-left: auto; font-size: 0.9em; font-weight: normal; letter-spacing: 0; opacity: 0.85; }
+.region-head.focus-head { border-left-color: var(--vscode-textLink-foreground); background: color-mix(in srgb, var(--vscode-textLink-foreground) 22%, transparent); }
+.region-head.focus-head .region-name { color: var(--vscode-textLink-foreground); }

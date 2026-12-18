@@ -1,5 +1,5 @@
 // Renders the Review panel outside VS Code with mock data, for visual checks in a headless browser.
-// Usage: node scripts/panel-preview.js <out.html> [sections] [staged] [open-submodules] [expand]   (0 sections: no review yet; "-" skips an option)
+// Usage: node scripts/panel-preview.js <out.html> [sections] [staged] [open-submodules] [expand: index of the category to open]   (0 sections: no review yet; "-" skips an option)
 const fs = require('fs');
 const path = require('path');
 
@@ -24,15 +24,42 @@ for (let c = 0, i = 0; i < total; c++) {
 			added: (i * 37) % 90,
 			removed: (i * 11) % 20,
 			changed: Math.max((i * 37) % 90, (i * 11) % 20),
-			concerns: i % 4 === 1 ? [{ tag: 'Duplication', text: `\`Parse${i}()\` repeats the loop of \`ParseHeader()\`; call it instead.` }, { tag: 'Docs', text: 'The comment still describes the old retry count.' }] : [],
+			concerns:
+				i % 4 === 1
+					? [
+							...(i % 8 === 1 ? [{ tag: 'Race', level: 'critical', source: 'GPU backends', text: `\`Submit${i}()\` reads \`mPending\` without the lock that \`Flush()\` takes.` }] : []),
+							...(i % 16 === 5 ? [{ tag: 'Read', level: 'read', text: 'Lock-free free list; the ABA handling could not be verified.' }] : []),
+							{ tag: 'Duplication', level: i % 3 === 0 ? 'medium' : 'low', text: `\`Parse${i}()\` repeats the loop of \`ParseHeader()\`; call it instead.` },
+							{ tag: 'Docs', level: 'low', text: 'The comment still describes the old retry count.' }
+						]
+					: [],
+			level: i % 4 === 1 ? (i % 8 === 1 ? 'critical' : i % 3 === 0 ? 'medium' : i % 16 === 5 ? 'read' : 'low') : null,
+			api: s % 4 === 0,
+			focus: [
+				...(s % 4 === 0 ? ['api'] : []),
+				...(i % 16 === 5 ? ['read'] : []),
+				...(i % 8 === 1 ? ['critical'] : i % 4 === 1 && i % 3 === 0 ? ['medium'] : []),
+				...(s % 4 !== 0 && i % 4 !== 1 && i % 11 === 3 ? ['sample'] : [])
+			],
+			category: `Category ${c}`,
 			nearby: i % 3 === 0 ? 2 : 0
 		});
 	}
 	const done = sections.filter((x) => x.status === 'staged').length;
-	const concerns = c % 2 === 0 ? [{ tag: 'Layering', text: '`HeapPool` includes `D3D12Device.h` only for one enum; move the enum to the common header.' }, { tag: 'Performance', text: '`FindFreeBlock()` scans every block per allocation: O(n²) over a frame with many allocations.' }] : [];
+	const concerns = c % 2 === 0 ? [...(c === 2 ? [{ tag: 'Bug', level: 'critical', text: '`HeapPool::Reset()` frees blocks that `TransientAllocator` still hands out.' }] : []), { tag: 'Performance', level: 'medium', text: '`FindFreeBlock()` scans every block per allocation: O(n²) over a frame with many allocations.' }, { tag: 'Layering', level: 'low', text: '`HeapPool` includes `D3D12Device.h` only for one enum; move the enum to the common header.' }] : [];
 	categories.push({ id: `c${c}`, title: `Category ${c}`, oldBehavior: 'Before.', newBehavior: 'After.', concerns, staged: done, total: sections.length, added: sections.reduce((n, x) => n + x.added, 0), removed: sections.reduce((n, x) => n + x.removed, 0), changed: sections.reduce((n, x) => n + x.changed, 0), sections });
 }
 const noReview = total === 0;
+// The sections of high importance of each category come first, and findings are listed from the highest level down.
+const LEVELS = ['low', 'read', 'medium', 'critical'];
+for (const c of categories) {
+	for (const x of c.sections) {
+		x.concerns.sort((a, b) => LEVELS.indexOf(b.level) - LEVELS.indexOf(a.level));
+	}
+	c.sections = [...c.sections.filter((x) => x.focus.length), ...c.sections.filter((x) => !x.focus.length)];
+	const first = c.sections.filter((x) => x.focus.length);
+	c.focus = { staged: first.filter((x) => x.status === 'staged').length, total: first.length };
+}
 const state = {
 	repo: {
 		name: 'Framework',
@@ -46,7 +73,11 @@ const state = {
 		]
 	},
 	account: { installed: true, loggedIn: true, email: 'user@example.com' },
+	codex: { installed: false },
 	model: 'claude-sonnet-5-5',
+	reviewerMode: 'always',
+	canCommit: true,
+	focus: { percent: 8 },
 	generation: process.env.PREVIEW_FOLLOW_UP ? { running: true, followUp: true, error: null, log: [{ kind: 'status', message: 'Validating review…' }, { kind: 'status', message: '4 change(s) in 2 file(s) have no section; asking the review session to cover them…' }, { kind: 'tool', message: 'Read coverage.md' }] } : null,
 	uncovered: [],
 	review: noReview ? null : {
@@ -54,6 +85,10 @@ const state = {
 		source: { kind: 'session', model: 'claude-sonnet-5-5', costUsd: 1.234 },
 		title: 'Transient heap pools and GPU memory aliasing',
 		overview: 'Adds transient heap pools.',
+		reviewers: [
+			{ name: 'GPU backends', files: 12, findings: 5, summary: 'The pool logic is sound; one race in `Submit()`.', error: '' },
+			{ name: 'General', files: 28, findings: 9, summary: 'Mostly mechanical changes.', error: '' }
+		],
 		staged: categories.reduce((n, c) => n + c.staged, 0),
 		total,
 		stale: [],
@@ -67,7 +102,8 @@ body { background: #181818; font-family: 'Segoe UI', sans-serif; --vscode-font-s
 	--vscode-descriptionForeground: #9d9d9d; --vscode-sideBar-background: #181818; --vscode-panel-border: #2b2b2b;
 	--vscode-editorWarning-foreground: #cca700; --vscode-testing-iconPassed: #73c991; --vscode-textLink-foreground: #4daafc;
 	--vscode-focusBorder: #0078d4; --vscode-button-background: #0078d4; --vscode-button-foreground: #fff;
-	--vscode-badge-background: #616161; --vscode-badge-foreground: #f8f8f8; --vscode-textCodeBlock-background: #2b2b2b; }`;
+	--vscode-badge-background: #616161; --vscode-badge-foreground: #f8f8f8; --vscode-textCodeBlock-background: #2b2b2b;
+	--vscode-button-secondaryBackground: #313131; --vscode-button-secondaryForeground: #cccccc; --vscode-toolbar-hoverBackground: #2a2d2e; }`;
 const media = path.join(__dirname, '..', 'media');
 fs.writeFileSync(
 	out,
@@ -77,6 +113,6 @@ fs.writeFileSync(
 <script>${fs.readFileSync(path.join(media, 'review.js'), 'utf8')}</script>
 <script>window.postMessage({ type: 'state', state: ${JSON.stringify(state)} }, '*');</script>
 ${openSubmodules ? "<script>setTimeout(() => document.querySelector('[data-toggle-subs]').click(), 50);</script>" : ''}
-${expand ? "<script>setTimeout(() => document.querySelectorAll('details.category')[1].setAttribute('open', ''), 80);</script>" : ''}
+${expand ? "<script>setTimeout(() => document.querySelectorAll('details.category')[" + (Number(expandArg) || 1) + "].setAttribute('open', ''), 80);</script>" : ''}
 </body></html>`
 );

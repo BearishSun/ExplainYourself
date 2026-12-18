@@ -1,8 +1,8 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { LineRange } from '../core/diff';
-import { changedLines } from '../core/coverage';
-import { ReviewSection } from '../core/review';
+import { focusFirst, isApiSection } from '../core/focus';
+import { bySeverity, Concern, levelOf, maxLevel, ReviewSection } from '../core/review';
 import { ClaudeAccount, codexWho, newAgent } from './claude';
 import { AppState } from './state';
 import { config, log } from './util';
@@ -111,8 +111,13 @@ export class ReviewView implements vscode.WebviewViewProvider {
 		const review = s.review;
 		let staged = 0;
 		let total = 0;
+		const reasons = s.focusReasons();
+
+		// Findings name the reviewer that reported them.
+		const reviewerNames = new Map((review?.reviewers ?? []).map((r) => [r.id, r.name]));
+		const findings = (list: Concern[] | undefined) => bySeverity(list ?? []).map((c) => ({ tag: c.tag, text: c.text, level: levelOf(c), source: c.source ? (reviewerNames.get(c.source) ?? c.source) : undefined }));
 		const categories = (review?.categories ?? []).map((c) => {
-			const sections = c.sections.map((sec) => {
+			const sections = focusFirst(c.sections, reasons).map((sec) => {
 				const range = s.newRange(sec);
 				const status = s.sectionStatus(sec);
 				if (status !== 'context') {
@@ -127,19 +132,27 @@ export class ReviewView implements vscode.WebviewViewProvider {
 					lines: rangeLabel(range, sec),
 					status,
 					comparable: !!range && !!s.compareOldRange(sec) && s.headPath(sec) !== null,
-					...changedLines(s.fullDiffs.get(sec.file), range, sec.oldRange),
+					...s.changedLines(sec),
 					related: s.relatedSections(sec).map((r) => ({ id: r.id, file: r.file, lines: rangeLabel(s.newRange(r), r) })),
-					concerns: sec.concerns ?? [],
+					concerns: findings(sec.concerns),
+					level: maxLevel(sec.concerns) ?? null,
+					api: isApiSection(sec),
+					focus: reasons.get(sec.id) ?? [],
+
+					category: c.title,
 					nearby: s.attached.get(sec.id)?.length ?? 0
 				};
 			});
 			const counted = sections.filter((x) => x.status !== 'context');
+			// The sections of high importance: those that need a human most, which the category lists first.
+			const first = counted.filter((x) => x.focus.length > 0);
 			return {
+				focus: { staged: first.filter((x) => x.status === 'staged').length, total: first.length },
 				id: c.id,
 				title: c.title,
 				oldBehavior: c.oldBehavior,
 				newBehavior: c.newBehavior,
-				concerns: c.concerns ?? [],
+				concerns: findings(c.concerns),
 				sections,
 				staged: counted.filter((x) => x.status === 'staged').length,
 				total: counted.length,
@@ -148,6 +161,7 @@ export class ReviewView implements vscode.WebviewViewProvider {
 				removed: counted.reduce((n, x) => n + x.removed, 0)
 			};
 		});
+
 
 		const g = s.generation;
 		this.view.webview.postMessage({
@@ -182,6 +196,10 @@ export class ReviewView implements vscode.WebviewViewProvider {
 				newAgent: newAgent(),
 				model: config().get<string>('model', 'claude-sonnet-5-5'),
 				codexModel: config().get<string>('codexModel', ''),
+				reviewerMode: config().get<string>('reviewers', 'always'),
+
+				canCommit: !!repo && !repo.p4,
+				focus: { percent: config().get<number>('spotCheckPercent', 8) },
 				generation: g ? { running: !g.done, followUp: !!g.followUp, log: g.log.slice(-40), error: g.error } : null,
 				review: review
 					? {
@@ -190,6 +208,7 @@ export class ReviewView implements vscode.WebviewViewProvider {
 							source: review.source,
 							title: review.title,
 							overview: review.overview,
+							reviewers: (review.reviewers ?? []).map((r) => ({ name: r.name, files: r.files.length, findings: r.findings ?? 0, summary: r.summary ?? '', error: r.error ?? '' })),
 							categories,
 							staged,
 							total,

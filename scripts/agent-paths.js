@@ -5,8 +5,8 @@ const { findCodex } = require('../out/core/codex.js');
 
 module.exports.agentPaths = async () => ({ claude: process.env.CLAUDE_PATH || 'claude', codex: await findCodex(process.env.CODEX_PATH) });
 
-/** `models` and `newAgent` that run `model` in its agent. */
+/** `models` and `newAgent` that run `model` in its agent. Reviewer agents run only when REVIEWERS says so, as in e2e-reviewers.js. */
 module.exports.agentModels = (model) => {
 	const agent = agentForModel(model);
-	return { models: { [agent]: model }, newAgent: agent };
+	return { models: { [agent]: model }, newAgent: agent, reviewers: process.env.REVIEWERS || 'off' };
 };

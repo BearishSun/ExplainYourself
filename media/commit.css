@@ -1,0 +1,42 @@
+/* The commit window. Builds on review.css. */
+body { padding: 8px 24px 32px; max-width: 900px; }
+h2 { margin: 12px 0 8px; font-size: 1.4em; font-weight: 600; }
+h2 .muted { font-size: 0.65em; font-weight: normal; margin-left: 6px; }
+h3 { margin: 22px 0 6px; font-size: 1.05em; font-weight: 600; }
+#message {
+	width: 100%;
+	box-sizing: border-box;
+	resize: vertical;
+	padding: 6px 8px;
+	font-family: var(--vscode-editor-font-family);
+	font-size: var(--vscode-editor-font-size);
+	line-height: 1.4;
+	color: var(--vscode-input-foreground);
+	background: var(--vscode-input-background);
+	border: 1px solid var(--vscode-input-border, var(--vscode-panel-border));
+	border-radius: 2px;
+}
+#message:focus { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+.suggest { min-height: 1.5em; margin: 4px 0 10px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.level-row { display: flex; align-items: baseline; gap: 8px; margin: 6px 0; }
+.level-row select { background: var(--vscode-dropdown-background); color: var(--vscode-dropdown-foreground); border: 1px solid var(--vscode-dropdown-border, transparent); padding: 2px 4px; }
+.preview { margin: 4px 0 10px; overflow-wrap: anywhere; }
+.left { margin: 8px 0; padding: 6px 8px; border: 1px solid var(--vscode-editorWarning-foreground); border-radius: 3px; }
+.actions { margin-top: 10px; display: flex; align-items: center; gap: 6px; }
+.actions button { padding: 5px 14px; }
+.actions .spinner { vertical-align: -1px; margin-right: 4px; }
+.repo { border: 1px solid var(--vscode-panel-border); border-radius: 3px; padding: 6px 10px 8px; margin: 8px 0; }
+.repo.idle { border-style: dashed; }
+.repo-head { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; margin-bottom: 4px; }
+.repo-head .badge { margin-left: auto; }
+.repo-head > .muted:last-child { margin-left: auto; }
+.file, .pin { display: flex; gap: 8px; align-items: baseline; padding: 1px 0; font-family: var(--vscode-editor-font-family); font-size: 0.95em; overflow-wrap: anywhere; }
+.pin .muted { font-family: var(--vscode-font-family); }
+.st { flex-shrink: 0; width: 1.1em; text-align: center; font-weight: 600; color: var(--vscode-gitDecoration-modifiedResourceForeground); }
+.st-A, .st-new { color: var(--vscode-gitDecoration-addedResourceForeground); }
+.st-D { color: var(--vscode-gitDecoration-deletedResourceForeground); }
+.st-U { color: var(--vscode-gitDecoration-conflictingResourceForeground); }
+.unstaged { margin-top: 8px; padding: 6px 8px; border-left: 3px solid var(--vscode-editorWarning-foreground); background: color-mix(in srgb, var(--vscode-editorWarning-foreground) 8%, transparent); }
+.unstaged-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.unstaged-head .warn { flex: 1; }
+.result.error { border: 1px solid var(--vscode-inputValidation-errorBorder); border-radius: 3px; padding: 6px 8px; margin-bottom: 10px; }

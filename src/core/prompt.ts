@@ -12,9 +12,12 @@ export type PromptMode =
 	| { kind: 'session' }
 	| { kind: 'skill'; outputFile: string; submitCommand: string };
 
-function fileList(changes: ChangeSet): string {
+function fileList(changes: ChangeSet, guidance: ReviewGuidance): string {
 	return changes.files
-		.map((f) => `- ${f.path} (${f.status}${f.oldPath ? ` from ${f.oldPath}` : ''}, +${f.added} -${f.removed})`)
+		.map((f) => {
+			const scrutiny = guidance.scrutiny?.get(f.path);
+			return `- ${f.path} (${f.status}${f.oldPath ? ` from ${f.oldPath}` : ''}, +${f.added} -${f.removed}${scrutiny ? `; scrutiny: ${scrutiny}` : ''})`;
+		})
 		.join('\n');
 }
 
@@ -65,7 +68,7 @@ function sessionBlock(mode: PromptMode, terms: VcsTerms): string {
 }
 
 /** Tells the agent which paths are inside submodules, which are separate repositories, or which changelist it reviews. */
-function sourceNote(changes: ChangeSet): string {
+export function sourceNote(changes: ChangeSet): string {
 	if (changes.p4) {
 		const { change, client, description, binaryFiles, shelf } = changes.p4;
 		const name = change === 'default' ? 'the default changelist' : `changelist ${change}`;
@@ -106,8 +109,25 @@ Order the categories, and the sections within each category, from the easiest to
 - Within a category, keep a declaration next to its definition.
 - Tests always get their own category, never mixed into a category with production code, and come last, after all production code. Many reviewers skip them. Use one tests category, or a few when the tests cover clearly separate areas.`;
 
+/** How a finding is written. The review agent and the reviewer agents share these rules. */
+export const FINDING_RULES = `- tag: the tag of the rule the finding belongs to, as written in the rules, or a short name for the kind of problem, such as "Bug".
+- severity: how serious the finding is.
+  - critical: an obvious break. The code is wrong and will misbehave: a bug, a crash, undefined behavior, a race, a leak, lost or corrupted data, a broken build, callers that no longer work.
+  - medium: a real problem that breaks nothing today: performance, API and architecture problems, risky edge cases.
+  - low: documentation, naming, duplication, dead code and other problems of style.
+  Between two levels, take the lower one unless you are sure.
+- text: name the file and function, say why it is a problem, and give the cleaner alternative in one sentence. Markdown, one or two sentences.
+- A finding with the tag \`Read\` and the severity critical reports no problem: it asks the human to read the code themselves, and its text says why in one sentence. The human reads the public API and the code with critical or medium findings, and accepts the rest of the implementation on the word of automated review. Add a \`Read\` finding to implementation code they should not accept that way: code that is hard to get right and costly when wrong (concurrency, lifetimes, memory, ordering, stored formats), code at the heart of the change that the rest depends on, and code you could not fully verify. Keep these rare: a few sections of a large change set, and none in most small ones.`;
+
 /** Rules the agent checks the changes against, and how to report what it finds. */
 function reviewChecks(guidance: ReviewGuidance): string {
+	const scrutiny =
+		guidance.scrutiny && guidance.scrutiny.size > 0
+			? `
+
+### Scrutiny
+The list of changed files marks some files with a scrutiny: high for code where a mistake is costly, low for code that matters little, such as tests and generated code. Be readier to add a \`Read\` finding in a high-scrutiny file. In a low-scrutiny file, report only critical findings.`
+			: '';
 	const instructions =
 		guidance.instructions.length > 0
 			? `
@@ -120,12 +140,11 @@ Read them. Flag changes that break the conventions they state, with the tag "Con
 	return `## Review checks
 Besides explaining the changes, report review findings: what a careful reviewer would push back on. A finding about the code of one section goes into that section's concerns; a finding that spans sections or concerns the whole category goes into the category's concerns.
 
-${guidance.rules}${instructions}
+${guidance.rules}${instructions}${scrutiny}
 
 ### Reporting findings
-- tag: the tag of the rule the finding belongs to, as written in the rules.
-- text: name the file and function, say why it is a problem, and give the cleaner alternative in one sentence. Markdown, one or two sentences.
-- Order the findings of each section and category by importance, most important first.
+${FINDING_RULES}
+- Order the findings of each section and category by severity, most severe first.
 - Flag only concrete problems in the changed code. Report a problem in unchanged code only when the change extends it.
 - Look for findings actively while reading the code, but omit concerns where you find nothing. Do not invent issues.`;
 }
@@ -151,7 +170,11 @@ const sectionRules = (t: VcsTerms) => `   - A section is a region of code that i
    - oldStart/oldEnd: 1-based inclusive lines in the ${t.old} version (the "old" column). Give them when removed or replaced code matters for understanding, for example a deleted or rewritten function. Otherwise omit them.
    - group (optional): a name shared by sections that show parts of one entity in different places, so the reviewer can jump between them. The main case is a declaration and its definition, for example a method added to a header and its implementation in the source file: give both sections the qualified name, such as "GpuDevice::EndFrame". Put grouped sections in the same category, give each part its own section, and do not group code only because one part calls the other.
    - notes (optional): for a section of more than 25 lines made of several distinct parts (for example argument checks, setup, the main loop, cleanup), add one note per part. line is the first ${t.new} line of the part, inside the section; text is one or two sentences on what the part does. The reviewer sees each note as a comment above its part in the diff, not in the review panel. Do not add notes to shorter code, and do not repeat the summary.
-   - concerns (optional): review findings (see "Review checks") about the code in this section. The reviewer sees a warning icon next to the section and reads them on hover.
+   - concerns (optional): review findings (see "Review checks") about the code in this section. The reviewer sees a warning icon next to the section, colored by the most severe finding, and reads them on hover.
+   - api: true when the section shows public API or architecture: what other code sees, uses or depends on. That is a declaration in a header or interface file (a class with its public members, a function signature, an enum, a constant, a macro) together with its documentation; a public data layout or file format; an interface exposed to scripts or over a network; the structure of the build or of modules. false for implementation: function bodies, private members and helpers, internal types, tests. The reviewer has a view that shows only the API sections, to judge the design without reading the implementation, so:
+     - Never mix the two in one section. Split at the boundary: the public part of a class declaration is one section and its private members another; a function body defined in a header gets an implementation section of its own, unless it is a line or two.
+     - A declaration is API even when only its documentation comment changed.
+     - When unsure, ask whether someone who calls the code needs to know about the change. If so, it is API.
    - summary: 1-4 sentences on what this region does now and what changed in it, written for someone who has not seen it before. Mention the old behavior where it differs.
    - file: repository-relative path with forward slashes. Sections can point at unchanged files when a short piece of unchanged code is necessary to understand the change (for example a type definition), but keep those rare.
    - Moved code: a diff shows code that moved as removed in one place and added in another, in full, so the reviewer cannot tell how much of it really changed. Look for it: code moved to another file, code in a renamed file, and code moved to another place in its file, relative to the code before and after it. For each move, the summary of the section at the new place starts by saying where the code came from and whether it moved unchanged or also changed. When it changed, name every change, however small, such as a renamed identifier, a changed condition or an added parameter, with where it is, so the reviewer reads those and skips the rest. Compare the removed and added text line by line to tell; do not guess from their size. The section at the old place, which holds only removed code, gets a one-line summary that points to the new place. Give both sections the same group, so the reviewer can jump between them. In a renamed file whose content ${t === GIT_TERMS ? 'git' : 'the diff'} matched, the diff shows only the real changes: say in the file's first section that the file was renamed, and from where.
@@ -166,8 +189,8 @@ export function buildPrompt(root: string, changes: ChangeSet, mode: PromptMode, 
 					'## Output',
 					`Write the review as one JSON object to: ${mode.outputFile}`,
 					'The object must match this shape (TypeScript notation; "?" marks optional fields):',
-					'{ title: string; overview: string; sourceSession?: string; categories: { title: string; oldBehavior: string; newBehavior: string; concerns?: { tag: string; text: string }[];',
-					'  sections: { file: string; title: string; summary: string; newStart?: number; newEnd?: number; oldStart?: number; oldEnd?: number; group?: string; notes?: { line: number; text: string }[]; concerns?: { tag: string; text: string }[] }[] }[] }',
+					'{ title: string; overview: string; sourceSession?: string; categories: { title: string; oldBehavior: string; newBehavior: string; concerns?: { tag: string; severity: "low" | "medium" | "critical"; text: string }[];',
+					'  sections: { file: string; title: string; summary: string; api: boolean; newStart?: number; newEnd?: number; oldStart?: number; oldEnd?: number; group?: string; notes?: { line: number; text: string }[]; concerns?: { tag: string; severity: "low" | "medium" | "critical"; text: string }[] }[] }[] }',
 					`Then run: ${mode.submitCommand}`,
 					'It validates the file and loads it into the ExplainYourself extension. Fix any reported errors and run it again.'
 				].join('\n')
@@ -186,7 +209,7 @@ export function buildPrompt(root: string, changes: ChangeSet, mode: PromptMode, 
 - Annotated diff of all changes ${scope}: ${changes.annotatedPath}
   Each file starts with "=== FILE: <path>". Each line shows the old line number (${terms.old}), the new line number (${terms.new}), a marker (" " context, "-" removed, "+" added) and the text.
 ${sourceNote(changes)}- Changed files:
-${fileList(changes)}
+${fileList(changes, guidance)}
 
 ${sessionBlock(mode, terms)}
 
@@ -284,8 +307,8 @@ export function buildUpdatePrompt(root: string, changes: ChangeSet, reviewFile: 
 					'## Output',
 					`Write the update as one JSON object to: ${mode.outputFile}`,
 					'Shape (TypeScript notation; "?" marks optional fields):',
-					'{ title?: string; overview?: string; categories: { id?: string; before?: string; title?: string; oldBehavior?: string; newBehavior?: string; concerns?: { tag: string; text: string }[];',
-					'  sections?: { id?: string; remove?: boolean; before?: string; file?: string; title?: string; summary?: string; newStart?: number; newEnd?: number; oldStart?: number; oldEnd?: number; group?: string; notes?: { line: number; text: string }[]; concerns?: { tag: string; text: string }[] }[] }[] }',
+					'{ title?: string; overview?: string; categories: { id?: string; before?: string; title?: string; oldBehavior?: string; newBehavior?: string; concerns?: { tag: string; severity: "low" | "medium" | "critical"; text: string }[];',
+					'  sections?: { id?: string; remove?: boolean; before?: string; file?: string; title?: string; summary?: string; api?: boolean; newStart?: number; newEnd?: number; oldStart?: number; oldEnd?: number; group?: string; notes?: { line: number; text: string }[]; concerns?: { tag: string; severity: "low" | "medium" | "critical"; text: string }[] }[] }[] }',
 					`Then run: ${mode.submitCommand}`,
 					'It validates the update, merges it into the review and loads it into the ExplainYourself extension. Fix any reported errors and run it again.'
 				].join('\n')
@@ -307,9 +330,10 @@ ${sourceNote(changes)}
 ## What to produce
 Only the categories and sections that change, by id. Everything you leave out stays as it is.
 1. Sections the edits touch: for each, give its id and the fields that change, such as summary, newStart/newEnd, notes or concerns. Fields you leave out keep their value. Give the id with "remove": true when the section no longer has changes or no longer makes sense. Leave out a touched section that needs no change.
+   Concerns you give replace your own findings of the section, so drop the ones the edits fixed. Findings with a "source" in the review file belong to reviewer agents, which check the edited files again after you: do not repeat them.
 2. Edited code that no section covers, when it differs from ${terms.old}: extend a neighbouring section to cover it (give its id and the new range), or add a new section without an id, in the category it belongs to.
 3. Files to review again in full: give every section the file needs. Give the id of a previous section you keep, with its current lines; previous sections you leave out are removed.
-4. Categories: list the category that holds each section you give, with its "id". Give title, oldBehavior, newBehavior or concerns only when they no longer describe the category after the update. Concerns, when given, replace all findings of the category. Add a new category, without an id and with title, oldBehavior and newBehavior, only when the new code fits no existing one; give "before" with the id of the category it should precede.
+4. Categories: list the category that holds each section you give, with its "id". Give title, oldBehavior, newBehavior or concerns only when they no longer describe the category after the update. Concerns, when given, replace all of your findings of the category. Add a new category, without an id and with title, oldBehavior and newBehavior, only when the new code fits no existing one; give "before" with the id of the category it should precede.
 5. To move a section to another category, list it under that category with its id. "before" with a section id places a section before it; without it, a section keeps its place, and a new one goes after the sections of the same file.
 6. title and overview (optional): only when the update changes what the change set does.
 7. A category left without sections is removed.

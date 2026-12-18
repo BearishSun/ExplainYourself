@@ -19,6 +19,11 @@ export interface ReviewSection {
 	notes?: SectionNote[];
 	/** Review findings about this section. */
 	concerns?: Concern[];
+	/**
+	 * True for public API and architecture, such as declarations in a header and their documentation; false for
+	 * implementation. Missing in reviews written before the flag existed, which go by the file type.
+	 */
+	api?: boolean;
 }
 
 export interface SectionNote {
@@ -27,11 +32,77 @@ export interface SectionNote {
 	text: string;
 }
 
+/** How serious a finding is: low for documentation and style, medium for performance and API problems, critical for breaks. */
+export type Severity = 'low' | 'medium' | 'critical';
+
+export const SEVERITIES: readonly Severity[] = ['low', 'medium', 'critical'];
+
+/**
+ * Tag of a finding that reports no problem, but asks the human to read the code themselves. It is stored with the
+ * severity critical, which says nothing: such a finding has its own level (`levelOf`).
+ */
+export const READ_TAG = 'Read';
+
+/**
+ * How a finding is shown and ordered, from the least to the most pressing: its severity, or `read` for a finding
+ * that asks the human to read the code.
+ */
+export type FindingLevel = Severity | 'read';
+
+export const LEVELS: readonly FindingLevel[] = ['low', 'read', 'medium', 'critical'];
+
 /** A review finding, such as a code smell, tagged with the rule it breaks. */
 export interface Concern {
 	/** Short name of the rule, such as "Duplication". Empty for findings from reviews written before tags existed. */
 	tag: string;
 	text: string;
+	/** Missing in reviews written before severities existed; those read as medium. */
+	severity?: Severity;
+	/** Id of the reviewer agent that reported the finding. Missing for findings of the review agent itself. */
+	source?: string;
+}
+
+/** Severity of a finding, with the default for findings written before severities existed. */
+export function severityOf(c: Concern): Severity {
+	return c.severity ?? 'medium';
+}
+
+/** Level of a finding: `read` for one that asks the human to read the code, else its severity. */
+export function levelOf(c: Concern): FindingLevel {
+	return isReadTag(c.tag) ? 'read' : severityOf(c);
+}
+
+/** The highest level among findings, or undefined when there are none. */
+export function maxLevel(concerns: readonly Concern[] | undefined): FindingLevel | undefined {
+	let max = -1;
+	for (const c of concerns ?? []) {
+		max = Math.max(max, LEVELS.indexOf(levelOf(c)));
+	}
+	return max < 0 ? undefined : LEVELS[max];
+}
+
+/** Findings ordered from the highest to the lowest level; findings of one level keep their order. */
+export function bySeverity(concerns: readonly Concern[]): Concern[] {
+	return [...concerns].sort((a, b) => LEVELS.indexOf(levelOf(b)) - LEVELS.indexOf(levelOf(a)));
+}
+
+/** One reviewer agent's pass over its files of the change set. */
+export interface ReviewerRun {
+	/** Reviewer id, as findings name it in `source`. */
+	id: string;
+	name: string;
+	/** Files the reviewer was given. */
+	files: string[];
+	agent: AgentKind;
+	/** Session of the reviewer agent; updates resume it. */
+	sessionId?: string;
+	cwd?: string;
+	/** The reviewer's verdict on its files, in a sentence or two. */
+	summary?: string;
+	/** Findings it reported in its last pass. */
+	findings?: number;
+	/** Why its last pass produced nothing. */
+	error?: string;
 }
 
 
@@ -82,6 +153,8 @@ export interface Review {
 	files?: string[];
 	/** SHA-1 of each reviewed working tree file at generation time ("deleted" when missing), to detect later edits. */
 	fingerprints: Record<string, string>;
+	/** Reviewer agents that checked the implementation after the review was written. */
+	reviewers?: ReviewerRun[];
 }
 
 const CONCERNS_SCHEMA = {
@@ -89,9 +162,14 @@ const CONCERNS_SCHEMA = {
 	items: {
 		type: 'object',
 		additionalProperties: false,
-		required: ['tag', 'text'],
+		required: ['tag', 'severity', 'text'],
 		properties: {
-			tag: { type: 'string', description: 'Tag of the review rule the finding belongs to, such as "Duplication".' },
+			tag: { type: 'string', description: 'Tag of the review rule the finding belongs to, such as "Duplication". "Read" asks the human to read the code themselves.' },
+			severity: {
+				type: 'string',
+				enum: ['low', 'medium', 'critical'],
+				description: 'low: documentation, naming, duplication, style. medium: performance, API and architecture problems, risky edge cases. critical: an obvious break, such as a bug, crash or data loss; and every "Read" finding.'
+			},
 			text: { type: 'string', description: 'Names the file and function, says why it is a problem, and gives the cleaner alternative.' }
 		}
 	}
@@ -100,11 +178,15 @@ const CONCERNS_SCHEMA = {
 const SECTION_SCHEMA = {
 	type: 'object',
 	additionalProperties: false,
-	required: ['file', 'title', 'summary'],
+	required: ['file', 'title', 'summary', 'api'],
 	properties: {
 		file: { type: 'string', description: 'Repository-relative path with forward slashes.' },
 		title: { type: 'string' },
 		summary: { type: 'string' },
+		api: {
+			type: 'boolean',
+			description: 'true: public API or architecture, such as a declaration other code uses, with its documentation. false: implementation. A section never mixes the two.'
+		},
 		newStart: { type: 'integer', description: '1-based first line in the working tree version.' },
 		newEnd: { type: 'integer', description: '1-based last line (inclusive) in the working tree version.' },
 		oldStart: { type: 'integer', description: '1-based first line in the HEAD version.' },
@@ -134,6 +216,7 @@ const SECTION_SCHEMA = {
 const UPDATE_SECTION_SCHEMA = {
 	type: 'object',
 	additionalProperties: false,
+	// Unlike SECTION_SCHEMA, nothing is required: an entry gives only what changes.
 	properties: {
 		id: { type: 'string', description: 'Id of the existing section this entry changes or removes. Omit for a new section.' },
 		remove: { type: 'boolean', description: 'With id: removes the section.' },
@@ -188,7 +271,7 @@ export const UPDATE_SCHEMA = {
 					title: { type: 'string', description: 'Omit to keep the current title.' },
 					oldBehavior: { type: 'string', description: 'Omit to keep the current text.' },
 					newBehavior: { type: 'string', description: 'Omit to keep the current text.' },
-					concerns: { ...CONCERNS_SCHEMA, description: 'All findings of the category after the update. Omit to keep the current ones; give an empty list to remove them.' },
+					concerns: { ...CONCERNS_SCHEMA, description: 'All of your findings about the category after the update. Omit to keep the current ones; give an empty list to remove them.' },
 					sections: { type: 'array', items: UPDATE_SECTION_SCHEMA }
 				}
 			}
@@ -219,18 +302,37 @@ function range(start: unknown, end: unknown, nested: unknown): LineRange | undef
 	return { start: Math.min(s, e), end: Math.max(s, e) };
 }
 
-/** Reads findings as tagged items. Also accepts plain strings and Markdown bullet lists, which get no tag. */
-function concerns(raw: unknown): Concern[] | undefined {
+/**
+ * Reads findings as tagged items. Also accepts plain strings and Markdown bullet lists, which get no tag.
+ * `own` reads findings an agent wrote itself: they never name a reviewer as their source.
+ */
+export function concerns(raw: unknown, own = false): Concern[] | undefined {
 	const items = typeof raw === 'string' ? raw.split(/\n(?=\s*[-*] )/) : Array.isArray(raw) ? raw : [];
 	const result: Concern[] = [];
 	for (const item of items) {
 		const o = (item && typeof item === 'object' ? item : { text: item }) as Record<string, unknown>;
 		const text = str(o.text).replace(/^[-*] /, '');
-		if (text) {
-			result.push({ tag: str(o.tag), text });
+		if (!text) {
+			continue;
 		}
+		const tag = str(o.tag);
+		const named = str(o.severity).toLowerCase();
+		const severity = isReadTag(tag) ? 'critical' : SEVERITIES.find((s) => s === named);
+		const source = own ? '' : str(o.source);
+		result.push({ tag, text, ...(severity ? { severity } : {}), ...(source ? { source } : {}) });
 	}
 	return result.length > 0 ? result : undefined;
+}
+
+/** True for the tag of a finding that asks the human to read the code. */
+export function isReadTag(tag: string): boolean {
+	return tag.trim().toLowerCase() === READ_TAG.toLowerCase();
+}
+
+/** The findings an agent gives for an item in an update, with the findings of reviewer agents, which it does not own, kept. */
+function ownConcerns(raw: unknown, previous: readonly Concern[] | undefined): Concern[] | undefined {
+	const result = [...(concerns(raw, true) ?? []), ...(previous ?? []).filter((c) => !!c.source)];
+	return result.length > 0 ? bySeverity(result) : undefined;
 }
 
 /** Validates the notes of a section: each needs text and a line inside the section's new range. */
@@ -315,7 +417,8 @@ async function parseSection(s: Record<string, unknown>, label: string, ctx: Norm
 		oldRange,
 		group: str(s.group) || undefined,
 		notes: notes(s.notes, newRange, label, warnings),
-		concerns: concerns(s.concerns)
+		concerns: concerns(s.concerns),
+		api: typeof s.api === 'boolean' ? s.api : undefined
 	};
 }
 
@@ -337,7 +440,7 @@ export async function normalizeReview(raw: unknown, ctx: NormalizeContext): Prom
 			title: str(c.title) || `Category ${ci + 1}`,
 			oldBehavior: str(c.oldBehavior),
 			newBehavior: str(c.newBehavior),
-			concerns: concerns(c.concerns),
+			concerns: concerns(c.concerns, true),
 			sections: []
 		};
 
@@ -345,7 +448,7 @@ export async function normalizeReview(raw: unknown, ctx: NormalizeContext): Prom
 		for (const [si, rs] of rawSections.entries()) {
 			const section = await parseSection(record(rs), `Category "${category.title}", section ${si + 1}`, ctx, errors, warnings);
 			if (section) {
-				category.sections.push({ id: `${category.id}s${si + 1}`, ...section });
+				category.sections.push({ id: `${category.id}s${si + 1}`, ...section, concerns: concerns(record(rs).concerns, true) });
 			}
 		}
 		if (category.sections.length > 0) {
@@ -510,7 +613,8 @@ export async function mergeUpdate(base: Review, raw: unknown, wholeFiles: Readon
 		oldEnd: s.oldRange?.end,
 		group: s.group,
 		notes: s.notes,
-		concerns: s.concerns
+		concerns: s.concerns,
+		api: s.api
 	});
 
 	const rawCategories = Array.isArray(obj.categories) ? obj.categories : [];
@@ -533,8 +637,8 @@ export async function mergeUpdate(base: Review, raw: unknown, wholeFiles: Readon
 		target.title = str(rc.title) || target.title;
 		target.oldBehavior = str(rc.oldBehavior) || target.oldBehavior;
 		target.newBehavior = str(rc.newBehavior) || target.newBehavior;
-		if (rc.concerns !== undefined) {
-			target.concerns = concerns(rc.concerns);
+		if (rc.concerns !== undefined && rc.concerns !== null) {
+			target.concerns = ownConcerns(rc.concerns, target.concerns);
 		}
 
 		const rawSections = Array.isArray(rc.sections) ? rc.sections : [];
@@ -557,6 +661,9 @@ export async function mergeUpdate(base: Review, raw: unknown, wholeFiles: Readon
 			if (found) {
 				const old = found.category.sections[found.index];
 				const fields = Object.fromEntries(Object.entries(rs).filter(([k, v]) => v !== undefined && v !== null && k !== 'id' && k !== 'before' && k !== 'remove' && k !== 'file'));
+				if ('concerns' in fields) {
+					fields.concerns = ownConcerns(fields.concerns, old.concerns);
+				}
 				const section = await parseSection({ ...asRaw(old), ...fields }, label, ctx, errors, warnings);
 				mentioned.add(sid);
 				if (!section) {
@@ -574,7 +681,7 @@ export async function mergeUpdate(base: Review, raw: unknown, wholeFiles: Readon
 
 			const section = await parseSection(rs, label, ctx, errors, warnings);
 			if (section) {
-				const added: ReviewSection = { ...section, id: newId(target) };
+				const added: ReviewSection = { ...section, concerns: concerns(rs.concerns, true), id: newId(target) };
 				mentioned.add(added.id);
 				place(target, added, str(rs.before));
 			}
@@ -609,6 +716,18 @@ export async function saveReview(gitDir: string, review: Review): Promise<void> 
 	const temp = `${target}.${process.pid}.tmp`;
 	await fs.writeFile(temp, JSON.stringify(review, null, '\t'), 'utf8');
 	await fs.rename(temp, target);
+}
+
+/**
+ * Puts the review aside once its changes are committed, so that the next change set starts without one. The
+ * last review put aside stays next to where the review was.
+ */
+export async function archiveReview(gitDir: string): Promise<void> {
+	try {
+		await fs.rename(reviewPath(gitDir), path.join(reviewDir(gitDir), 'review.committed.json'));
+	} catch {
+		// No review to put aside.
+	}
 }
 
 export async function loadReview(gitDir: string): Promise<Review | null> {
