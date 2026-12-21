@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import { createReadStream, existsSync, readFileSync, promises as fs } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -28,8 +29,7 @@ export interface SessionCandidate {
 /** Lines added by the change set, per repo-relative file, in the form `addedLineKey` gives. */
 export type AddedLines = ReadonlyMap<string, ReadonlySet<string>>;
 
-/** Added lines long enough to tell where they came from when found outside their file, by key, with their file. */
-type DistinctiveLines = ReadonlyMap<string, string>;
+/** An added line this long tells where it came from when found outside its file. */
 const DISTINCTIVE_LENGTH = 16;
 
 /** Key of a line for matching what a session wrote against the change set; null for lines too common to tell. */
@@ -121,25 +121,84 @@ function isReviewPrompt(line: string): boolean {
  */
 type FileResolver = (target: string) => { rel: string; byName: boolean } | undefined;
 
-/** Edits a session made to changed files: edit counts, the added lines it wrote, and when it last edited. */
-class EditLog {
-	readonly editedFiles: Record<string, number> = {};
-	readonly written = new Set<string>();
-	lastEdit: Date | null = null;
-	mentionsChange = false;
+/**
+ * A stable 53-bit hash of a line key (cyrb53). A digest keeps these instead of the code a session wrote: they
+ * are all that matching needs, and a fraction of the size.
+ */
+function hashKey(text: string): number {
+	let h1 = 0xdeadbeef;
+	let h2 = 0x41c6ce57;
+	for (let i = 0; i < text.length; i++) {
+		const c = text.charCodeAt(i);
+		h1 = Math.imul(h1 ^ c, 2654435761);
+		h2 = Math.imul(h2 ^ c, 1597334677);
+	}
+	h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+	h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+	return 4294967296 * (2097151 & h2) + (h1 >>> 0);
+}
 
-	constructor(
-		private readonly resolve: FileResolver,
-		private readonly added: AddedLines,
-		private readonly distinctive: DistinctiveLines,
-		private readonly change: RegExp | null
-	) {}
+/** Hashes of the line keys of `text` that are at least `minLength` long, each once. */
+function keyHashes(text: string, minLength: number): number[] {
+	const hashes = new Set<number>();
+	for (const l of text.split('\n')) {
+		const key = addedLineKey(l);
+		if (key && key.length >= minLength) {
+			hashes.add(hashKey(key));
+		}
+	}
+	return [...hashes];
+}
 
-	/**
-	 * Records the edits of one transcript line, when it is an assistant message with edit or shell tool calls.
-	 * Edits of changed files count the added lines they write. Edits of other files, such as a script that
-	 * generates code or a draft copied in later, and shell commands count the distinctive added lines they hold.
-	 */
+/**
+ * The string literals of a script, unescaped, one per line. A session that edits through a script, such as
+ * `change(file, 'old line', 'new line')`, has the code it writes in them, with the rest of the statement around it.
+ */
+function literalText(script: string): string {
+	const literals: string[] = [];
+	for (const m of script.matchAll(/'((?:[^'\\\n]|\\.)*)'|"((?:[^"\\\n]|\\.)*)"/g)) {
+		const body = m[1] ?? m[2];
+		if (body.length >= DISTINCTIVE_LENGTH) {
+			literals.push(body.replace(/\\n/g, '\n').replace(/\\t/g, '\t').replace(/\\(['"\\])/g, '$1'));
+		}
+	}
+	return literals.join('\n');
+}
+
+/** An edit or a shell command of a session. */
+interface DigestEvent {
+	/** When the session made the call, in milliseconds; null when the transcript does not say. */
+	at: number | null;
+	/** The file an edit wrote to. Absent for a shell command, and for an edit that names no file. */
+	target?: string;
+	/** Hashes of the line keys an edit wrote, or of the lines and string literals of a shell command long enough to be distinctive. */
+	lines: number[];
+	/** The numbers a p4 command names, changelists among them. */
+	p4?: string[];
+}
+
+/**
+ * What a search needs from a transcript, whatever the change set: where the session ran, its title, and what
+ * it and its subagents wrote. Reading it out of a transcript of tens of megabytes is what takes time, so it is
+ * kept between searches, and matched against the change set of each.
+ */
+interface Digest {
+	/** A review session, or an approval reviewer of Codex: never a candidate. */
+	review: boolean;
+	/** The session id a Codex transcript states; a Claude Code session is named by its file. */
+	sessionId: string;
+	cwd: string | null;
+	title: string;
+	events: DigestEvent[];
+}
+
+const REVIEW_DIGEST: Digest = { review: true, sessionId: '', cwd: null, title: '', events: [] };
+
+/** Collects the edits and shell commands of a session for its digest. */
+class DigestLog {
+	readonly events: DigestEvent[] = [];
+
+	/** Records the edits of one Claude Code transcript line, when it is an assistant message with edit or shell tool calls. */
 	record(line: string): void {
 		// Only assistant tool calls; other events repeat the same input.
 		if (!line.startsWith('{"parentUuid"') && !line.includes('"type":"assistant"')) {
@@ -170,52 +229,80 @@ class EditLog {
 		}
 	}
 
-	/** Records a shell command: it may name the changelist, or write code, such as through a script or a here-string. */
+	/** Records a shell command: it may name a changelist, or write code, such as through a script or a here-string. */
 	shell(command: string, at: Date | null): void {
-		if (this.change && /\bp4\b/.test(command) && this.change.test(command)) {
-			this.mentionsChange = true;
+		const p4 = /\bp4\b/.test(command) ? [...new Set(command.match(/(?<![\w-])\d+(?!\w)/g) ?? [])] : [];
+		const lines = keyHashes(`${command}\n${literalText(command)}`, DISTINCTIVE_LENGTH);
+		if (p4.length > 0 || lines.length > 0) {
+			this.events.push({ at: DigestLog.time(at), lines, ...(p4.length > 0 ? { p4 } : {}) });
 		}
-		this.matchAnywhere(command, at);
 	}
 
 	/** Records an edit that wrote `text` to `target`. */
 	write(target: string, text: string, at: Date | null): void {
-		const match = target ? this.resolve(target) : undefined;
-		if (!match || match.byName) {
-			// Not a changed file, or one that only shares its name: what it holds decides.
-			this.matchAnywhere(text, at);
-			return;
-		}
-		const lines = this.added.get(match.rel);
-		for (const l of lines ? text.split('\n') : []) {
-			const key = addedLineKey(l);
-			if (key && lines!.has(key)) {
-				this.written.add(`${match.rel}\0${key}`);
-			}
-		}
-		this.edited(match.rel, at);
+		this.events.push({ at: DigestLog.time(at), ...(target ? { target } : {}), lines: keyHashes(text, 0) });
 	}
 
-	/** Counts the distinctive added lines that `text` holds, for the files they belong to. */
-	private matchAnywhere(text: string, at: Date | null): void {
+	private static time(at: Date | null): number | null {
+		return at && !isNaN(at.getTime()) ? at.getTime() : null;
+	}
+}
+
+/** The change set of a search, in the form digests are matched against. */
+interface ChangeQuery {
+	/** Maps an edited path to the changed file it may be; remembers its answers, as sessions edit a file many times. */
+	resolve: FileResolver;
+	/** Hashes of the added lines of each changed file. */
+	added: ReadonlyMap<string, ReadonlySet<number>>;
+	/** Added lines long enough to tell where they came from when found outside their file: their file, by hash. */
+	distinctive: ReadonlyMap<number, string>;
+	/** The changelist under review. */
+	change: string | null;
+}
+
+/**
+ * The edits a session made to the changed files: edit counts, the added lines it wrote, and when it last edited.
+ * Edits of changed files count the added lines they write. Edits of other files, such as a script that generates
+ * code or a draft copied in later, and shell commands count the distinctive added lines they hold.
+ */
+function matchDigest(digest: Digest, query: ChangeQuery): Pick<SessionCandidate, 'editedFiles' | 'writtenLines' | 'lastEdit' | 'mentionsChange'> {
+	const editedFiles: Record<string, number> = {};
+	const written = new Set<string>();
+	let lastEdit: number | null = null;
+	let mentionsChange = false;
+	const edited = (rel: string, at: number | null) => {
+		editedFiles[rel] = (editedFiles[rel] ?? 0) + 1;
+		if (at !== null && (lastEdit === null || at > lastEdit)) {
+			lastEdit = at;
+		}
+	};
+	for (const e of digest.events) {
+		if (query.change && e.p4?.includes(query.change)) {
+			mentionsChange = true;
+		}
+		const match = e.target ? query.resolve(e.target) : undefined;
+		if (match && !match.byName) {
+			const lines = query.added.get(match.rel);
+			for (const h of lines ? e.lines : []) {
+				if (lines!.has(h)) {
+					written.add(`${match.rel}\0${h}`);
+				}
+			}
+			edited(match.rel, e.at);
+			continue;
+		}
+		// A shell command, a file that is not a changed one, or one that only shares its name: what it holds decides.
 		const files = new Set<string>();
-		for (const l of text.split('\n')) {
-			const key = addedLineKey(l);
-			const rel = key ? this.distinctive.get(key) : undefined;
+		for (const h of e.lines) {
+			const rel = query.distinctive.get(h);
 			if (rel) {
-				this.written.add(`${rel}\0${key}`);
+				written.add(`${rel}\0${h}`);
 				files.add(rel);
 			}
 		}
-		files.forEach((rel) => this.edited(rel, at));
+		files.forEach((rel) => edited(rel, e.at));
 	}
-
-	private edited(rel: string, at: Date | null): void {
-		this.editedFiles[rel] = (this.editedFiles[rel] ?? 0) + 1;
-		if (at && !isNaN(at.getTime()) && (!this.lastEdit || at > this.lastEdit)) {
-			this.lastEdit = at;
-		}
-	}
+	return { editedFiles, writtenLines: written.size, lastEdit: lastEdit === null ? null : new Date(lastEdit), mentionsChange };
 }
 
 /**
@@ -263,19 +350,12 @@ async function subagentTranscripts(file: string): Promise<string[]> {
 }
 
 /**
- * Reads a transcript: where it ran, its title, the changed files it and its subagents edited, and which of the
- * added lines they wrote. Returns null for sessions that edited none of the files, and for review sessions:
- * they are forks of the coding session, so they hold the same edits, and forking one would hand the new
- * review agent the previous reviews.
+ * Reads a Claude Code transcript into its digest: where it ran, its title, and what it and its subagents wrote.
+ * A review session is marked as one: it is a fork of the coding session, so it holds the same edits, and
+ * forking it would hand the new review agent the previous reviews.
  */
-async function scanTranscript(
-	file: string,
-	resolve: FileResolver,
-	added: AddedLines,
-	distinctive: DistinctiveLines,
-	change: RegExp | null
-): Promise<Omit<SessionCandidate, 'lastActive' | 'transcript'> | null> {
-	const edits = new EditLog(resolve, added, distinctive, change);
+async function scanTranscript(file: string): Promise<Digest> {
+	const edits = new DigestLog();
 	let cwd: string | null = null;
 	let title = '';
 	let customTitle = '';
@@ -286,7 +366,7 @@ async function scanTranscript(
 	for await (const line of lines) {
 		if (line.includes(`"customTitle":"${REVIEW_SESSION_NAME}"`) || (line.includes(REVIEW_PROMPT_START) && isReviewPrompt(line))) {
 			input.destroy();
-			return null;
+			return REVIEW_DIGEST;
 		}
 		if ((!cwd || !title) && userEventsLeft > 0) {
 			if (line.includes('"cwd"') || line.includes('"type":"user"')) {
@@ -322,20 +402,7 @@ async function scanTranscript(
 			edits.record(line);
 		}
 	}
-
-	if (Object.keys(edits.editedFiles).length === 0) {
-		return null;
-	}
-	return {
-		agent: 'claude',
-		sessionId: path.basename(file, '.jsonl'),
-		cwd,
-		title: customTitle || title,
-		editedFiles: edits.editedFiles,
-		writtenLines: edits.written.size,
-		lastEdit: edits.lastEdit,
-		mentionsChange: edits.mentionsChange
-	};
+	return { review: false, sessionId: '', cwd, title: customTitle || title, events: edits.events };
 }
 
 /** Text of a Codex message: its text parts, joined. */
@@ -415,20 +482,12 @@ async function codexThreadNames(home: string): Promise<Map<string, string>> {
 }
 
 /**
- * Reads a Codex session transcript (a rollout file): where it ran, its title, and the changed files it edited,
- * as `scanTranscript` does for Claude Code. Edits come from the file changes Codex records; transcripts of older
- * CLIs that record none count the patches of their `apply_patch` calls instead. Returns null for sessions that
- * edited none of the files, for review sessions, and for Codex's own approval reviewers.
+ * Reads a Codex session transcript (a rollout file) into its digest, as `scanTranscript` does for Claude Code.
+ * Edits come from the file changes Codex records; transcripts of older CLIs that record none count the patches
+ * of their `apply_patch` calls instead. Review sessions and Codex's own approval reviewers are marked as reviews.
  */
-async function scanCodexTranscript(
-	file: string,
-	threadNames: ReadonlyMap<string, string>,
-	resolve: FileResolver,
-	added: AddedLines,
-	distinctive: DistinctiveLines,
-	change: RegExp | null
-): Promise<Omit<SessionCandidate, 'lastActive' | 'transcript'> | null> {
-	const edits = new EditLog(resolve, added, distinctive, change);
+async function scanCodexTranscript(file: string): Promise<Digest> {
+	const edits = new DigestLog();
 	let sessionId = '';
 	let cwd: string | null = null;
 	let title = '';
@@ -465,7 +524,7 @@ async function scanCodexTranscript(
 			// Codex's approval reviewers read the patches they judge; they are not coding sessions.
 			if (JSON.stringify(p.source ?? '').includes('guardian')) {
 				input.destroy();
-				return null;
+				return REVIEW_DIGEST;
 			}
 			sessionId = typeof p.id === 'string' ? p.id : sessionId;
 			cwd = typeof p.cwd === 'string' ? p.cwd : cwd;
@@ -483,7 +542,7 @@ async function scanCodexTranscript(
 		if (userText !== null) {
 			if (userText.startsWith(REVIEW_PROMPT_START)) {
 				input.destroy();
-				return null;
+				return REVIEW_DIGEST;
 			}
 			// Messages of the message type also hold the instructions and environment Codex sends along.
 			if (!title && p.type !== 'message' && userText.trim()) {
@@ -504,9 +563,18 @@ async function scanCodexTranscript(
 			}
 			continue;
 		}
-		if (p.type === 'item_completed' && item.type === 'CommandExecution' && typeof item.command === 'string') {
+		// Newer CLIs record the command as the arguments of its process, with the script as the last one.
+		const command =
+			p.type !== 'item_completed' || item.type !== 'CommandExecution'
+				? null
+				: typeof item.command === 'string'
+					? item.command
+					: Array.isArray(item.command)
+						? item.command.filter((a) => typeof a === 'string').join('\n')
+						: null;
+		if (command !== null) {
 			structured = true;
-			edits.shell(item.command, at);
+			edits.shell(command, at);
 			continue;
 		}
 		if (event.type === 'response_item' && (p.type === 'function_call' || p.type === 'custom_tool_call')) {
@@ -537,31 +605,100 @@ async function scanCodexTranscript(
 		}
 	}
 
-	if (Object.keys(edits.editedFiles).length === 0) {
-		return null;
-	}
 	sessionId ||= /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i.exec(file)?.[1] ?? path.basename(file, '.jsonl');
-	return {
-		agent: 'codex',
-		sessionId,
-		cwd,
-		title: threadNames.get(sessionId) || title,
-		editedFiles: edits.editedFiles,
-		writtenLines: edits.written.size,
-		lastEdit: edits.lastEdit,
-		mentionsChange: edits.mentionsChange
-	};
+	return { review: false, sessionId, cwd, title, events: edits.events };
+}
+
+/** A transcript to search: its file, and what tells whether it changed since its digest was kept. */
+interface TranscriptFile {
+	file: string;
+	mtime: Date;
+	size: number;
+}
+
+/** Changes whenever digests are read out of transcripts differently: kept digests of another version are read again. */
+const DIGEST_VERSION = 2;
+
+/** Kept digests that no search used for this long are removed. */
+const DIGEST_KEEP_DAYS = 30;
+
+/** Where the extension keeps the digests of the user's transcripts between searches. */
+export function sessionCacheDir(): string {
+	return path.join(os.homedir(), '.explainyourself', 'cache', 'sessions');
+}
+
+function digestFile(cacheDir: string, transcript: string): string {
+	return path.join(cacheDir, `${createHash('sha1').update(normalize(transcript)).digest('hex')}.json`);
+}
+
+/**
+ * The digest of a transcript: the kept one while the transcript has the size and time it was read at, else read
+ * again and kept. A session appends to its transcript whenever it or one of its subagents does something, so a
+ * changed transcript shows in both. Without a cache folder, every transcript is read.
+ */
+async function digestOf(t: TranscriptFile, scan: (file: string) => Promise<Digest>, cacheDir: string | undefined): Promise<Digest> {
+	if (!cacheDir) {
+		return scan(t.file);
+	}
+	// Two searches at a time, such as one that reads ahead and one for a review, read a transcript once.
+	const key = `${cacheDir}\0${t.file}\0${t.size}\0${t.mtime.getTime()}`;
+	let reading = digestsInFlight.get(key);
+	if (!reading) {
+		reading = keptDigest(t, scan, cacheDir).finally(() => digestsInFlight.delete(key));
+		digestsInFlight.set(key, reading);
+	}
+	return reading;
+}
+
+const digestsInFlight = new Map<string, Promise<Digest>>();
+
+async function keptDigest(t: TranscriptFile, scan: (file: string) => Promise<Digest>, cacheDir: string): Promise<Digest> {
+	const kept = digestFile(cacheDir, t.file);
+	try {
+		const entry = JSON.parse(await fs.readFile(kept, 'utf8')) as { version?: number; size?: number; mtimeMs?: number; digest?: Digest };
+		if (entry.version === DIGEST_VERSION && entry.size === t.size && entry.mtimeMs === t.mtime.getTime() && entry.digest && Array.isArray(entry.digest.events)) {
+			return entry.digest;
+		}
+	} catch {
+		// Not kept yet, or half written by another window.
+	}
+	const digest = await scan(t.file);
+	try {
+		// Written under another name first: another window may be reading the kept one.
+		const partial = `${kept}.${process.pid}.tmp`;
+		await fs.mkdir(cacheDir, { recursive: true });
+		await fs.writeFile(partial, JSON.stringify({ version: DIGEST_VERSION, size: t.size, mtimeMs: t.mtime.getTime(), digest }));
+		await fs.rename(partial, kept);
+	} catch {
+		// The search works without the cache.
+	}
+	return digest;
+}
+
+/** Removes the kept digests that this search did not use and that are old: their transcripts are gone or out of range. */
+async function pruneDigests(cacheDir: string, used: ReadonlySet<string>): Promise<void> {
+	const cutoff = Date.now() - DIGEST_KEEP_DAYS * 24 * 3600 * 1000;
+	try {
+		for (const name of await fs.readdir(cacheDir)) {
+			const file = path.join(cacheDir, name);
+			if (!used.has(file) && (await fs.stat(file)).mtimeMs < cutoff) {
+				await fs.rm(file, { force: true });
+			}
+		}
+	} catch {
+		// No cache folder, or a file another window removed.
+	}
 }
 
 /** The `.jsonl` files under `dir` changed since `cutoff`, `depth` folder levels down. */
-async function recentTranscripts(dir: string, depth: number, cutoff: number): Promise<{ file: string; mtime: Date }[]> {
+async function recentTranscripts(dir: string, depth: number, cutoff: number): Promise<TranscriptFile[]> {
 	let entries: import('fs').Dirent[];
 	try {
 		entries = await fs.readdir(dir, { withFileTypes: true });
 	} catch {
 		return [];
 	}
-	const found: { file: string; mtime: Date }[] = [];
+	const found: TranscriptFile[] = [];
 	for (const e of entries) {
 		const full = path.join(dir, e.name);
 		if (e.isDirectory() && depth > 0) {
@@ -570,7 +707,7 @@ async function recentTranscripts(dir: string, depth: number, cutoff: number): Pr
 			try {
 				const st = await fs.stat(full);
 				if (st.mtimeMs >= cutoff) {
-					found.push({ file: full, mtime: st.mtime });
+					found.push({ file: full, mtime: st.mtime, size: st.size });
 				}
 			} catch {
 				// Removed while scanning.
@@ -587,6 +724,19 @@ export interface FindSessionsOptions {
 	codexHome?: string;
 	/** Perforce changelist under review; sessions that ran p4 commands naming it rank first among equals. */
 	change?: string;
+	/**
+	 * Folder to keep the digests of the transcripts in, so that a search reads only the transcripts that changed
+	 * since the last one. Without it every transcript is read each time, which takes seconds per gigabyte.
+	 */
+	cacheDir?: string;
+}
+
+/**
+ * Reads the digests of the recent transcripts into the cache folder ahead of a search, so that the search finds
+ * them there. Never fails: a search reads what is missing.
+ */
+export async function warmSessionDigests(root: string, maxAgeDays: number, options: FindSessionsOptions): Promise<void> {
+	await findSessions(root, [], maxAgeDays, new Map(), options).catch(() => undefined);
 }
 
 /**
@@ -603,12 +753,23 @@ export async function findSessions(
 	options: FindSessionsOptions = {}
 ): Promise<SessionCandidate[]> {
 	const projects = claudeProjectsDir(options.configDir ?? claudeConfigDirFor(root));
-	const change = options.change && /^\d+$/.test(options.change) ? new RegExp(`(?<![\\w-])${options.change}(?!\\w)`) : null;
 	const cutoff = Date.now() - maxAgeDays * 24 * 3600 * 1000;
-	const resolve = fileResolver(root, changedFiles);
-	const distinctive = new Map<string, string>();
+	const resolveFile = fileResolver(root, changedFiles);
+	const resolved = new Map<string, ReturnType<FileResolver>>();
+	const query: ChangeQuery = {
+		resolve: (target) => {
+			if (!resolved.has(target)) {
+				resolved.set(target, resolveFile(target));
+			}
+			return resolved.get(target);
+		},
+		added: new Map([...added].map(([rel, keys]) => [rel, new Set([...keys].map(hashKey))])),
+		distinctive: new Map(),
+		change: options.change && /^\d+$/.test(options.change) ? options.change : null
+	};
+	const distinctive = query.distinctive as Map<number, string>;
 	for (const [rel, keys] of added) {
-		keys.forEach((key) => key.length >= DISTINCTIVE_LENGTH && !distinctive.has(key) && distinctive.set(key, rel));
+		keys.forEach((key) => key.length >= DISTINCTIVE_LENGTH && !distinctive.has(hashKey(key)) && distinctive.set(hashKey(key), rel));
 	}
 
 	// Claude Code keeps a folder of transcripts per project, Codex a folder per day (sessions/YYYY/MM/DD).
@@ -616,21 +777,29 @@ export async function findSessions(
 	const [claudeFiles, codexFiles, threadNames] = await Promise.all([recentTranscripts(projects, 1, cutoff), recentTranscripts(codexSessionsDir(codex), 3, cutoff), codexThreadNames(codex)]);
 	const transcripts = [...claudeFiles.map((t) => ({ ...t, agent: 'claude' as const })), ...codexFiles.map((t) => ({ ...t, agent: 'codex' as const }))];
 
-	// Scan a few transcripts at a time; some are tens of megabytes.
+	// Read a few transcripts at a time; some are tens of megabytes.
 	const results: (SessionCandidate | null)[] = [];
+	const used = new Set<string>();
 	let next = 0;
 	const worker = async () => {
 		while (next < transcripts.length) {
 			const t = transcripts[next++];
-			const scan =
-				t.agent === 'codex'
-					? scanCodexTranscript(t.file, threadNames, resolve, added, distinctive, change)
-					: scanTranscript(t.file, resolve, added, distinctive, change);
-			const r = await scan.catch(() => null);
-			results.push(r ? { ...r, transcript: t.file, lastActive: t.mtime } : null);
+			options.cacheDir && used.add(digestFile(options.cacheDir, t.file));
+			const digest = await digestOf(t, t.agent === 'codex' ? scanCodexTranscript : scanTranscript, options.cacheDir).catch(() => null);
+			const edits = digest && !digest.review ? matchDigest(digest, query) : null;
+			if (!digest || !edits || Object.keys(edits.editedFiles).length === 0) {
+				results.push(null);
+				continue;
+			}
+			const sessionId = t.agent === 'codex' ? digest.sessionId : path.basename(t.file, '.jsonl');
+			const title = (t.agent === 'codex' && threadNames.get(sessionId)) || digest.title;
+			results.push({ agent: t.agent, sessionId, transcript: t.file, cwd: digest.cwd, title, lastActive: t.mtime, ...edits });
 		}
 	};
 	await Promise.all(Array.from({ length: 6 }, worker));
+	if (options.cacheDir) {
+		await pruneDigests(options.cacheDir, used);
+	}
 
 	return results
 		.filter((r): r is SessionCandidate => r !== null)

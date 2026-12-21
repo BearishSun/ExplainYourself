@@ -78,7 +78,7 @@
 			.map(
 				(c) =>
 					`<li class="sev-${c.level}" title="${LEVEL_TITLES[c.level] ?? ''}">${c.tag ? `<span class="tag">${esc(c.tag)}</span> ` : ''}${inline(c.text)}${
-						c.source ? ` <span class="muted small">· ${esc(c.source)} reviewer</span>` : ''
+						c.source ? ` <span class="muted small">· ${esc(c.source)}</span>` : ''
 					}</li>`
 			)
 			.join('')}</ul>`;
@@ -239,9 +239,13 @@
 					<option value="codex" ${s.newAgent === 'codex' ? 'selected' : ''}>Codex</option>
 				</select></label>`
 				: '',
-			`<label class="model-row"><span class="muted small">Reviewers</span>
-				<select data-reviewer-mode ${disabled} title="Reviewer agents check the implementation once the review is written: one per area of the reviewer config, and a general one for the other files">
-					${[['always', 'After reviews and updates'], ['newReviews', 'After new reviews only'], ['off', 'Off']].map(([id, name]) => `<option value="${id}" ${s.reviewerMode === id ? 'selected' : ''}>${name}</option>`).join('')}
+			`<label class="model-row"><span class="muted small">Passes</span>
+				<select data-passes-on ${disabled} title="After a new review, the code is checked again, one kind of problem per pass: correctness, architecture, performance, documentation, code style. A new agent runs them, unless a new agent wrote the review: then that one does. Within the review: it checks for the same in the one turn that writes the review, which is cheaper and less thorough">
+					<option value="1" ${s.passesOn ? 'selected' : ''}>After new reviews</option><option value="" ${s.passesOn ? '' : 'selected'}>Within the review</option>
+				</select></label>`,
+			`<label class="model-row"><span class="muted small">Deep check</span>
+				<select data-reviewer-mode ${disabled} title="The deep check starts one new agent per area of the code, which reads its files from scratch: thorough, but several times the cost of the review">
+					${[['off', 'Only when started'], ['newReviews', 'After new reviews'], ['always', 'After reviews and updates']].map(([id, name]) => `<option value="${id}" ${s.reviewerMode === id ? 'selected' : ''}>${name}</option>`).join('')}
 				</select></label>`
 		].join('');
 		const modelSummary = [
@@ -250,7 +254,7 @@
 		]
 			.filter(Boolean)
 			.join(' · ');
-		const arrow = `<button class="arrow ${subsOpen ? 'open' : ''}" data-toggle-subs title="Model, reviewers${subs.length ? ' and submodules' : ''} for the review">▾</button>`;
+		const arrow = `<button class="arrow ${subsOpen ? 'open' : ''}" data-toggle-subs title="Model, passes${subs.length ? ' and submodules' : ''} for the review">▾</button>`;
 		const commit = s.canCommit
 			? `<button class="secondary" data-cmd="explainYourself.commit" title="Commit the staged changes, in every submodule too, with a message the review agent writes in your style">Commit…</button>`
 			: '';
@@ -325,20 +329,33 @@
 			// Runs on a resumed or forked session report an estimated cost; see runCost() in agent.ts.
 			const approxCost = r.source.kind === 'session' || !!r.updatedAt;
 			const when = r.updatedAt ? `updated ${new Date(r.updatedAt).toLocaleString()}` : `generated ${new Date(r.generatedAt).toLocaleString()}`;
-			const failed = r.reviewers.some((x) => x.error);
-			const reviewers = r.reviewers.length
-				? `<details class="reviewers small"><summary><span class="${failed ? 'warn' : 'muted'}">Implementation checked by ${r.reviewers.map((x) => `${esc(x.name)}${x.error ? ' (failed)' : ''}`).join(', ')}</span></summary>
-					${r.reviewers
-						.map(
-							(x) => `<div class="reviewer"><b>${esc(x.name)}</b> <span class="muted">${x.files} file${x.files === 1 ? '' : 's'}, ${x.findings} finding${x.findings === 1 ? '' : 's'}</span>
-						${x.error ? `<div class="warn">Its last pass failed: ${esc(x.error)}</div>` : ''}${x.summary ? md(x.summary) : ''}</div>`
-						)
+			// What checked the code after the review was written: the passes, and the reviewers of a deep check.
+			const count = (n) => `${n} finding${n === 1 ? '' : 's'}`;
+			const checks = [...r.passes.map((x) => ({ ...x, kind: 'pass' })), ...r.reviewers.map((x) => ({ ...x, kind: 'reviewer' }))];
+			const spent = (x) => [x.minutes ? `${x.minutes < 1 ? '<1' : Math.round(x.minutes)} min` : '', x.costUsd ? `≈$${x.costUsd.toFixed(2)}` : ''].filter(Boolean).join(', ');
+			const again = `<div class="muted"><a data-cmd="explainYourself.runPasses" title="Run the enabled passes again over the whole change set, in place of what they found before">Run passes</a> · <a data-cmd="explainYourself.runReviewers" title="Start one new agent per area of the code, which reads its files from scratch: thorough, but several times the cost of the review">Run deep check</a> · <a data-cmd="explainYourself.setup" title="Edit the passes and the reviewers">Setup</a></div>`;
+			// One line per check: a green check mark when it reported nothing, else the number of its findings on the
+			// color of the worst one. A finding of low severity is yellow here, as green stands for "nothing found".
+			const worst = { low: 'minor', read: 'minor', medium: 'medium', critical: 'critical' };
+			const badge = (x) =>
+				x.error
+					? `<span class="check-badge failed" title="Its last run failed">!</span>`
+					: x.findings === 0
+						? `<span class="check-badge ok" title="Reported no issues">✓</span>`
+						: `<span class="check-badge ${worst[x.level] ?? 'medium'}" title="Reported ${count(x.findings)}${x.level ? `, the worst of ${x.level === 'read' ? 'them code to read' : `${x.level} severity`}` : ''}">${x.findings}</span>`;
+			const reviewers = `<div class="reviewers small">
+					${checks
+						.map((x) => {
+							const key = `${x.kind}:${x.name}`;
+							return `<details class="check" data-check="${esc(key)}" ${checksOpen.has(key) ? 'open' : ''}><summary>${badge(x)} <span class="check-name">${esc(x.name)}</span>${x.kind === 'reviewer' ? ' <span class="muted">reviewer</span>' : ''}</summary>
+						<div class="check-body"><div class="muted">${x.kind === 'pass' ? 'Pass' : `Reviewer, ${x.files} file${x.files === 1 ? '' : 's'}`}${x.error ? '' : `, ${count(x.findings)}`}${spent(x) ? `, ${spent(x)}` : ''}</div>
+						${x.error ? `<div class="warn">Its last run failed: ${esc(x.error)}</div>` : ''}${x.summary ? md(x.summary) : ''}</div></details>`;
+						})
 						.join('')}
-					<div class="muted"><a data-cmd="explainYourself.runReviewers" title="Run every reviewer again over the whole change set, in place of their findings">Run again</a> · <a data-cmd="explainYourself.editReviewers" title="Edit which reviewer checks which folders, and how closely">Edit reviewers</a></div></details>`
-				: '';
+					${again}</div>`;
 			parts.push(`<div class="overview">
 				${r.title ? `<h2 class="review-title">${inline(r.title)}</h2>` : ''}
-				<div class="muted small">${when} by ${src}${r.source.model ? ` using <span title="${esc(r.source.model)}">${esc(modelName(r.source.model))}</span>` : ''}${r.source.costUsd ? ` · ${approxCost ? '≈' : ''}$${r.source.costUsd.toFixed(2)}` : ''} · <a data-cmd="explainYourself.showPrompt" title="Open the last prompt sent to the agent">Prompt</a> · <a data-cmd="explainYourself.editReviewRules" title="Edit the rules the review checks the code against">Rules</a> · <a data-cmd="explainYourself.editReviewers" title="Edit which reviewer agent checks which folders, and how closely">Reviewers</a></div>
+				<div class="muted small">${when} by ${src}${r.source.model ? ` using <span title="${esc(r.source.model)}">${esc(modelName(r.source.model))}</span>` : ''}${r.source.costUsd ? ` · ${approxCost ? '≈' : ''}$${r.source.costUsd.toFixed(2)}` : ''} · <a data-cmd="explainYourself.showPrompt" title="Open the last prompt sent to the agent">Prompt</a> · <a data-cmd="explainYourself.setup" title="Edit the rules of the review, its passes, and the reviewers of the deep check">Setup</a></div>
 				${r.stale.length ? `<details class="stale small"><summary><span class="warn">${r.stale.length === 1 ? '1 file changed' : `${r.stale.length} files changed`} since the review.</span> Update review re-reviews ${r.stale.length === 1 ? 'it' : 'them'}.</summary>${r.stale.map((f) => `<div class="stale-file">${esc(f)}</div>`).join('')}</details>` : ''}
 				${md(r.overview)}
 				${reviewers}
@@ -461,6 +478,12 @@
 			target.addEventListener('blur', hideConcerns);
 		});
 		root.querySelector('.follow-up')?.addEventListener('toggle', (e) => (followUpOpen = /** @type {HTMLDetailsElement} */ (e.target).open));
+		root.querySelectorAll('details[data-check]').forEach((d) =>
+			d.addEventListener('toggle', () => {
+				const key = /** @type {HTMLElement} */ (d).dataset.check ?? '';
+				/** @type {HTMLDetailsElement} */ (d).open ? checksOpen.add(key) : checksOpen.delete(key);
+			})
+		);
 		root.querySelectorAll('[data-cmd]').forEach((b) =>
 			b.addEventListener('click', (e) => {
 				e.preventDefault();
@@ -482,6 +505,7 @@
 		);
 		root.querySelector('[data-new-agent]')?.addEventListener('change', (e) => run('explainYourself.setNewAgent', /** @type {HTMLSelectElement} */ (e.target).value));
 		root.querySelector('[data-reviewer-mode]')?.addEventListener('change', (e) => run('explainYourself.setReviewerMode', /** @type {HTMLSelectElement} */ (e.target).value));
+		root.querySelector('[data-passes-on]')?.addEventListener('change', (e) => run('explainYourself.setToggle', 'passes', !!(/** @type {HTMLSelectElement} */ (e.target).value)));
 		root.querySelectorAll('[data-sub]').forEach((b) =>
 			b.addEventListener('change', () => {
 				const paths = [...root.querySelectorAll('[data-sub]')]
@@ -668,6 +692,8 @@
 
 	/** Whether the user expanded the log of a follow-up pass; kept across re-renders. */
 	let followUpOpen = false;
+	/** The passes and reviewers whose verdict is open, so that they stay open when the panel is drawn again. */
+	const checksOpen = new Set();
 
 	/** Sections whose related list the user expanded; kept across re-renders. */
 	const expandedRelated = new Set();

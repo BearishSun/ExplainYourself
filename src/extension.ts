@@ -5,8 +5,6 @@ import { indexRanges } from './core/coverage';
 import { DiffLine, FileDiff } from './core/diff';
 import { setGitPath } from './core/exec';
 import { explainSection } from './core/explain';
-import { activeRulesFile, DEFAULT_REVIEW_RULES, userRulesFile } from './core/guidance';
-import { REVIEWER_INSTRUCTIONS_TEMPLATE, REVIEWERS_TEMPLATE, reviewersFile } from './core/reviewers';
 import { migrateUserData } from './core/legacy';
 import { clientInfo, pendingChanges, runP4, setP4Path } from './core/p4';
 import { defaultShadowRoot, P4Base, pruneShadows } from './core/p4shadow';
@@ -19,6 +17,7 @@ import { ChangesTree } from './ui/changesTree';
 import { agentModels, ClaudeAccount, migrateModelSetting, newAgent } from './ui/claude';
 import { AGENT_NAMES, AgentKind } from './core/agent';
 import { CommitPanel } from './ui/commitView';
+import { SetupPanel } from './ui/setupView';
 import { ContentProvider, DiffController } from './ui/diffs';
 import { diffColorEnabled, ReviewView, setDiffColor } from './ui/reviewView';
 import { updateSkillIfInstalled, useInSession } from './ui/skill';
@@ -46,6 +45,7 @@ export interface ExplainYourselfApi {
 	state: AppState;
 	diffs: DiffController;
 	reviewView: ReviewView;
+	setupPanel: SetupPanel;
 }
 
 export async function activate(context: vscode.ExtensionContext): Promise<ExplainYourselfApi> {
@@ -65,7 +65,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<Explai
 	const treeView = vscode.window.createTreeView('explainYourself.changes', { treeDataProvider: tree, canSelectMany: true });
 	const commitPanel = new CommitPanel(context.extensionUri, state, account, context.globalState);
 
-	context.subscriptions.push(state, account, diffs, treeView, commitPanel);
+	const setupPanel = new SetupPanel(context.extensionUri, state);
+	context.subscriptions.push(state, account, diffs, treeView, commitPanel, setupPanel);
 	context.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider(SCHEME, new ContentProvider(state)));
 	context.subscriptions.push(vscode.window.registerWebviewViewProvider('explainYourself.review', reviewView, { webviewOptions: { retainContextWhenHidden: true } }));
 
@@ -392,27 +393,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<Explai
 	};
 	register('explainYourself.generate', () => startGeneration({ kind: 'auto' }));
 	register('explainYourself.runReviewers', () => startGeneration({ kind: 'reviewers' }, false));
+	register('explainYourself.runPasses', () => startGeneration({ kind: 'passes' }, false));
 	register('explainYourself.commit', () => commitPanel.show());
 
 	register('explainYourself.setReviewerMode', (mode: string) => config().update('reviewers', mode, vscode.ConfigurationTarget.Global));
 
-	register('explainYourself.editReviewers', async () => {
-		const repo = requireRepo();
-		if (!repo) {
-			return;
-		}
-		// The config of the root repository, created with an example. Submodules can have their own.
-		const file = vscode.Uri.file(reviewersFile(repo.root));
-		try {
-			await vscode.workspace.fs.stat(file);
-		} catch {
-			const instructions = vscode.Uri.file(path.join(path.dirname(file.fsPath), 'reviewers', 'example.md'));
-			await vscode.workspace.fs.createDirectory(vscode.Uri.file(path.dirname(instructions.fsPath)));
-			await vscode.workspace.fs.writeFile(file, Buffer.from(REVIEWERS_TEMPLATE, 'utf8'));
-			await vscode.workspace.fs.writeFile(instructions, Buffer.from(REVIEWER_INSTRUCTIONS_TEMPLATE, 'utf8'));
-		}
-		await vscode.window.showTextDocument(file);
-	});
+	register('explainYourself.setup', (page?: string) => setupPanel.show(typeof page === 'string' ? page : undefined));
+	register('explainYourself.editReviewers', () => setupPanel.show('reviewers'));
 	register('explainYourself.updateReview', () => startGeneration({ kind: 'update' }));
 	register('explainYourself.generateFresh', () => startGeneration({ kind: 'fresh' }));
 	// Asks for the session even when the setting says not to.
@@ -450,16 +437,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Explai
 		}
 		await vscode.window.showTextDocument(file, { preview: true });
 	});
-	register('explainYourself.editReviewRules', async () => {
-		// The repository's rules file when it has one, otherwise the user's, created with the default rules.
-		const active = state.repo ? await activeRulesFile(state.repo.root) : null;
-		const file = vscode.Uri.file(active ?? userRulesFile());
-		if (!active) {
-			await vscode.workspace.fs.createDirectory(vscode.Uri.file(path.dirname(file.fsPath)));
-			await vscode.workspace.fs.writeFile(file, Buffer.from(DEFAULT_REVIEW_RULES, 'utf8'));
-		}
-		await vscode.window.showTextDocument(file);
-	});
+	register('explainYourself.editReviewRules', () => setupPanel.show('rules'));
 	register('explainYourself.useInSession', () => useInSession(context.extensionPath, state.repo?.root, state.repo?.agent.configDir, state.repo?.p4?.change));
 
 	register('explainYourself.openSection', (id: string) => diffs.openSection(id));
@@ -673,7 +651,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Explai
 			// Not a repository; try the next candidate.
 		}
 	}
-	return { state, diffs, reviewView };
+	return { state, diffs, reviewView, setupPanel };
 }
 
 /** Copies user settings from the extension's former name (SlopReview), once. */

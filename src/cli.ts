@@ -15,6 +15,7 @@ import { buildChangeSet } from './core/changes';
 import { finishReview, loadReviewSetup } from './core/generate';
 import { migrateRepositoryData } from './core/legacy';
 import { P4Base, P4Shadow } from './core/p4shadow';
+import { passChecks } from './core/passes';
 import { buildPrompt } from './core/prompt';
 import { loadReview, reviewDir } from './core/review';
 import { loadSubmoduleSelection, Workspace } from './core/workspace';
@@ -80,8 +81,9 @@ async function main(): Promise<number> {
 			return 1;
 		}
 		const submit = `node ${quote(__filename)} submit --repo ${quote(repo.root)}${change ? ` --p4-change ${change}` : ''}`;
-		const { guidance } = await loadReviewSetup(repo, changes.files.map((f) => f.path));
-		console.log(buildPrompt(repo.root, changes, { kind: 'skill', outputFile: draft, submitCommand: submit }, guidance));
+		const { guidance, passes } = await loadReviewSetup(repo, changes.files.map((f) => f.path));
+		// No passes follow a review written inside the user's own session: it applies their checks itself.
+		console.log(buildPrompt(repo.root, changes, { kind: 'skill', outputFile: draft, submitCommand: submit }, guidance, passChecks(passes, new Set(), true)));
 		return 0;
 	}
 

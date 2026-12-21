@@ -2,7 +2,7 @@
   "name": "explain-yourself",
   "displayName": "Explain Yourself: AI Code Review Assistant",
   "description": "AI-assisted code review helper tool: Claude explains your uncommitted changes category by category and flags code smells, and you stage hunks and lines as you accept them.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "publisher": "MarkoPintera",
   "license": "MIT",
   "repository": {
@@ -212,6 +212,12 @@
         "category": "ExplainYourself"
       },
       {
+        "command": "explainYourself.setup",
+        "title": "Review Setup (Rules, Passes and Reviewers)",
+        "category": "ExplainYourself",
+        "icon": "$(settings)"
+      },
+      {
         "command": "explainYourself.editReviewRules",
         "title": "Edit Review Rules",
         "category": "ExplainYourself"
@@ -222,8 +228,13 @@
         "category": "ExplainYourself"
       },
       {
+        "command": "explainYourself.runPasses",
+        "title": "Run the Passes Again",
+        "category": "ExplainYourself"
+      },
+      {
         "command": "explainYourself.runReviewers",
-        "title": "Run the Reviewer Agents Again",
+        "title": "Run the Deep Check (Reviewer Agents)",
         "category": "ExplainYourself"
       },
       {
@@ -234,7 +245,7 @@
       },
       {
         "command": "explainYourself.setReviewerMode",
-        "title": "Set When Reviewer Agents Run",
+        "title": "Set When the Deep Check Runs",
         "category": "ExplainYourself"
       },
       {
@@ -718,10 +729,15 @@
           "enumDescriptions": [
             "After new reviews and after updates",
             "After new reviews only",
-            "Never"
+            "Only when you start it"
           ],
-          "default": "always",
-          "description": "When reviewer agents check the implementation of the changes. Once the review is written, one agent starts per reviewer of .explainyourself/reviewers.json that has changed files, and a general one for the other files. They report findings with a severity; an update continues their sessions for the edited files."
+          "default": "off",
+          "description": "When the deep check runs by itself. It starts one new agent per reviewer of .explainyourself/reviewers.json that has changed files, and a general one for the other files; each reads its files from scratch. Thorough, but several times the cost of the review; the passes are the cheaper check."
+        },
+        "explainYourself.passes": {
+          "type": "boolean",
+          "default": true,
+          "description": "After a new review, check the code again in passes: one agent looks for one kind of problem per pass (correctness, architecture, performance, documentation, code style, and the passes of the repository) and adds its findings. A new agent that wrote the review runs them itself; after a review by a fork of the coding session, a new agent is started for them. Off: the review checks for the same kinds of problems while it is written, in one turn, which is cheaper and less thorough."
         },
         "explainYourself.spotCheckPercent": {
           "type": "number",

@@ -2,12 +2,14 @@ import { existsSync, writeFileSync } from 'fs';
 import * as path from 'path';
 import { AGENT_NAMES, AgentKind, AgentModels, AgentPaths, AgentProgress, AgentRun, availableAgent, isMissingSession, runAgent } from './agent';
 import { addedLines, buildChangeSet, ChangeSet } from './changes';
-import { snapSections } from './coverage';
+import { changedLines, snapSections } from './coverage';
+import { FileDiff } from './diff';
 import { buildPrompt, buildRepairPrompt, buildUpdatePrompt, UpdatedFile, UpdateMode } from './prompt';
 import { coverageGaps, longSections, renderRepair } from './repair';
-import { computeFingerprints, countFileLines, saveSnapshots, loadReview, mergeUpdate, normalizeReview, Review, reviewDir, reviewPath, saveReview, UPDATE_SCHEMA } from './review';
+import { computeFingerprints, countFileLines, findingsOf, isPassSource, maxLevel, saveSnapshots, loadReview, mergeUpdate, normalizeReview, Review, reviewDir, reviewPath, saveReview, UPDATE_SCHEMA } from './review';
 import { loadGuidance, ReviewGuidance } from './guidance';
-import { applyReviewerOutcomes, assignFile, loadReviewerConfig, planReviewers, ReviewerConfig, ReviewerTask, runReviewers, Scrutiny } from './reviewers';
+import { buildPassPrompt, loadPasses, passChecks, PassDef, passesToFollow, PassRun, PASS_SCHEMA, passSource } from './passes';
+import { applyFindings, applyReviewerOutcomes, areaNotes, assignFile, loadReviewerConfig, planReviewers, ReviewerConfig, ReviewerTask, runReviewers, Scrutiny } from './reviewers';
 import { needsAgent, planUpdate, renderUpdate, UpdatePlan } from './update';
 import { findSessions, SessionCandidate } from './sessions';
 import { vcsTerms } from './vcs';
@@ -19,15 +21,29 @@ function savePrompt(repo: Workspace, prompt: string): string {
 	return prompt;
 }
 
-/** `reviewers` runs the reviewer agents again over the current review, without writing a new one. */
-export type GenerateSource = { kind: 'auto' } | { kind: 'fresh' } | { kind: 'session'; session: SessionCandidate } | { kind: 'update' } | { kind: 'reviewers' };
+/**
+ * `passes` runs the passes again over the current review, all that are enabled or the given ones, and `reviewers`
+ * the reviewer agents of the deep check; neither writes a new review.
+ */
+export type GenerateSource =
+	| { kind: 'auto' }
+	| { kind: 'fresh' }
+	| { kind: 'session'; session: SessionCandidate }
+	| { kind: 'update' }
+	| { kind: 'passes'; ids?: string[] }
+	| { kind: 'reviewers' };
 
-/** When reviewer agents check the implementation: after new reviews and updates, after new reviews only, or never. */
+/**
+ * When the deep check runs by itself, with one reviewer agent per area of the code: after new reviews and
+ * updates, after new reviews only, or never, which leaves it to be started by hand.
+ */
 export type ReviewerMode = 'always' | 'newReviews' | 'off';
 
 export interface GenerateOptions {
-	/** Defaults to 'always'. */
+	/** Defaults to 'off'. */
 	reviewers?: ReviewerMode;
+	/** Whether the enabled passes follow a new review, and updates apply their checks. Defaults to true. */
+	passes?: boolean;
 	paths: AgentPaths;
 	/** The model of each agent. A review runs in the agent of the session it forks or the review it updates. */
 	models: AgentModels;
@@ -35,6 +51,8 @@ export interface GenerateOptions {
 	newAgent: AgentKind;
 	source: GenerateSource;
 	sessionMaxAgeDays: number;
+	/** Folder that keeps what the session search read out of the transcripts, so that it reads only changed ones. */
+	sessionCacheDir?: string;
 	onProgress: (p: AgentProgress) => void;
 	/** Receives the running agent so the caller can cancel it. */
 	onStart?: (run: AgentRun) => void;
@@ -65,11 +83,20 @@ function lineCounter(repo: Workspace) {
 	return (file: string) => countFileLines(repo.absPath(file));
 }
 
+export interface ReviewSetup {
+	guidance: ReviewGuidance;
+	reviewers: ReviewerConfig;
+	/** The passes of the root repository, enabled or not, in the order they run. */
+	passes: PassDef[];
+	/** Problems in the config files. */
+	warnings: string[];
+}
+
 /**
- * What reviews of a workspace go by: the review rules, and the reviewer config of its repositories with the
- * scrutiny it gives `files`.
+ * What reviews of a workspace go by: the review rules and prompt parts, the passes, and the reviewer config of its
+ * repositories with the scrutiny it gives `files`.
  */
-export async function loadReviewSetup(repo: Workspace, files: readonly string[]): Promise<{ guidance: ReviewGuidance; reviewers: ReviewerConfig }> {
+export async function loadReviewSetup(repo: Workspace, files: readonly string[]): Promise<ReviewSetup> {
 	const reviewers = await loadReviewerConfig(repo.parts().map((p) => ({ prefix: p.prefix, root: p.repo.root })));
 	const scrutiny = new Map<string, Scrutiny>();
 	for (const file of files) {
@@ -78,7 +105,28 @@ export async function loadReviewSetup(repo: Workspace, files: readonly string[])
 			scrutiny.set(file, level);
 		}
 	}
-	return { guidance: { ...(await loadGuidance(repo.root, files)), scrutiny }, reviewers };
+	const passes = await loadPasses(repo.root);
+	const notes = areaNotes(reviewers, files);
+	return { guidance: { ...(await loadGuidance(repo.root, files)), scrutiny, ...(notes ? { areaNotes: notes } : {}) }, reviewers, passes: passes.passes, warnings: [...reviewers.warnings, ...passes.warnings] };
+}
+
+/**
+ * Hands the caller the agents of the follow-up work one at a time, and remembers when the caller cancelled one:
+ * the work that was to follow then does not start.
+ */
+function cancellable(onStart: GenerateOptions['onStart']): { onStart: (run: AgentRun) => void; cancelled: () => boolean } {
+	let cancelled = false;
+	return {
+		onStart: (run) =>
+			onStart?.({
+				result: run.result,
+				cancel: () => {
+					cancelled = true;
+					run.cancel();
+				}
+			}),
+		cancelled: () => cancelled
+	};
 }
 
 /** The reviewer agents to run over the given files of a change set. Binary files have nothing to read. */
@@ -109,10 +157,13 @@ async function saveWithSnapshot(repo: Workspace, changes: ChangeSet, review: Rev
 	review.submodules = repo.selectedSubmodules.length > 0 ? repo.selectedSubmodules : undefined;
 	review.submoduleHeads = repo.selectedSubmodules.length > 0 ? repo.submoduleHeads() : undefined;
 	const sectionFiles = review.categories.flatMap((c) => c.sections.map((s) => s.file));
-	review.fingerprints = await computeFingerprints(repo.root, [...review.files, ...sectionFiles]);
+	// The versions the change set was built from, not the ones on disk now: the agent took its line numbers from
+	// that change set, and the files may have been edited while it wrote. Such an edit then counts as made since
+	// the review, so the sections move along with it and the next update reviews it.
+	review.fingerprints = await computeFingerprints(repo.root, [...review.files, ...sectionFiles], changes.reviewed.fingerprints);
 	// Copies of all changed text files, so later updates can tell exactly what was edited since.
 	const textFiles = changes.files.filter((f) => f.status !== 'binary' && f.status !== 'deleted').map((f) => f.path);
-	await saveSnapshots(repo.gitDir, repo.root, [...sectionFiles, ...textFiles], review.fingerprints);
+	await saveSnapshots(repo.gitDir, repo.root, [...sectionFiles, ...textFiles], review.fingerprints, changes.reviewed.contents);
 	await saveReview(repo.gitDir, review);
 }
 
@@ -140,9 +191,31 @@ export async function finishUpdate(repo: Workspace, changes: ChangeSet, plan: Up
 		throw new Error(`The review update is invalid:\n${errors.join('\n')}`);
 	}
 	review.source = source;
+	warnings.push(...dropUnchanged(review, plan, changes.diffs));
 	warnings.push(...snapSections(review, changes.diffs));
 	await saveWithSnapshot(repo, changes, review);
 	return { review, warnings };
+}
+
+/**
+ * Removes the sections an update looked at that no longer cover a change, such as the section of code that was
+ * added and then taken out again. The agent is asked to remove them, and sometimes leaves them in; their summary
+ * would then show next to code that the change set does not touch.
+ */
+function dropUnchanged(review: Review, plan: UpdatePlan, diffs: ReadonlyMap<string, FileDiff>): string[] {
+	const messages: string[] = [];
+	for (const c of review.categories) {
+		c.sections = c.sections.filter((s) => {
+			const diff = diffs.get(s.file);
+			if (!plan.affected.has(s.id) || !diff || diff.binary || changedLines(diff, s.newRange, s.oldRange).changed > 0) {
+				return true;
+			}
+			messages.push(`${s.file}: section "${s.title}" no longer covers a change and was removed.`);
+			return false;
+		});
+	}
+	review.categories = review.categories.filter((c) => c.sections.length > 0);
+	return messages;
 }
 
 /**
@@ -178,7 +251,7 @@ export async function reviewDelta(repo: Workspace, review: Review, changes: Chan
 		}
 	}
 
-	const fingerprints = await computeFingerprints(repo.root, all);
+	const fingerprints = await computeFingerprints(repo.root, all, changes.reviewed.fingerprints);
 	const result: UpdatedFile[] = [];
 	for (const file of [...all].sort()) {
 		if (current.has(file) && !previous.has(file)) {
@@ -200,7 +273,7 @@ function canFork(session: SessionCandidate, paths: AgentPaths): boolean {
 /** Builds the change set, picks the context source, runs the agent and saves the review. */
 export async function generateReview(repo: Workspace, options: GenerateOptions): Promise<GenerateResult> {
 	const noChanges = () => new Error(repo.p4?.base === 'shelf' ? 'Nothing changed since the files were shelved.' : 'There are no changes to review.');
-	if (options.source.kind !== 'update' && options.source.kind !== 'reviewers') {
+	if (options.source.kind !== 'update' && options.source.kind !== 'reviewers' && options.source.kind !== 'passes') {
 		await options.chooseBase?.();
 	}
 	options.onProgress({ kind: 'status', message: 'Collecting changes…' });
@@ -208,6 +281,9 @@ export async function generateReview(repo: Workspace, options: GenerateOptions):
 
 	if (options.source.kind === 'reviewers') {
 		return rerunReviewers(repo, changes, options);
+	}
+	if (options.source.kind === 'passes') {
+		return rerunPasses(repo, changes, options, options.source.ids);
 	}
 	if (options.source.kind === 'update') {
 		if (changes.files.length === 0) {
@@ -236,7 +312,8 @@ export async function generateReview(repo: Workspace, options: GenerateOptions):
 		options.onProgress({ kind: 'status', message: 'Searching recent coding sessions…' });
 		candidates = await findSessions(repo.root, changes.files.map((f) => f.path), options.sessionMaxAgeDays, addedLines(changes), {
 			configDir: repo.agent.configDir,
-			change: changes.p4?.change
+			change: changes.p4?.change,
+			cacheDir: options.sessionCacheDir
 		});
 		if (options.source.kind !== 'fresh' && options.chooseSession && candidates.length > 0) {
 			const choice = await options.chooseSession(candidates);
@@ -261,8 +338,11 @@ export async function generateReview(repo: Workspace, options: GenerateOptions):
 		candidates = [chosen, ...candidates.filter((c) => c !== chosen)];
 	}
 
-	const { guidance, reviewers } = await loadReviewSetup(repo, changes.files.map((f) => f.path));
-	const prompt = buildPrompt(repo.root, changes, session ? { kind: 'session' } : { kind: 'fresh', sessions: candidates }, guidance);
+	const setup = await loadReviewSetup(repo, changes.files.map((f) => f.path));
+	const { guidance, reviewers } = setup;
+	// With the passes off, the review checks for their kinds of problems itself, in the one turn it has.
+	const passNote = options.passes === false ? passChecks(setup.passes, new Set(), true) : passesToFollow(setup.passes);
+	const prompt = buildPrompt(repo.root, changes, session ? { kind: 'session' } : { kind: 'fresh', sessions: candidates }, guidance, passNote);
 	options.onProgress({
 		kind: 'status',
 		message: session
@@ -298,31 +378,152 @@ export async function generateReview(repo: Workspace, options: GenerateOptions):
 		model: result.model ?? options.models[agent],
 		costUsd: result.costUsd
 	});
-	parsed.warnings.push(...reviewers.warnings);
+	parsed.warnings.push(...setup.warnings);
 	await saveWithSnapshot(repo, changes, parsed.review);
-	const tasks = (options.reviewers ?? 'always') === 'off' ? [] : reviewerTasks(reviewers, changes);
+	const passes = options.passes === false ? [] : setup.passes.filter((p) => p.enabled);
+	const tasks = (options.reviewers ?? 'off') === 'off' ? [] : reviewerTasks(reviewers, changes);
 	const incomplete = coverageGaps(parsed.review, changes).length > 0 || longSections(parsed.review, changes).length > 0;
-	if (!incomplete && tasks.length === 0) {
+	if (!incomplete && tasks.length === 0 && passes.length === 0) {
 		return parsed;
 	}
 
-	// The reviewer can start on the first pass while the review session fixes what it left, and while the
-	// reviewer agents check the implementation. They report by file and line, so they do not wait for the fixes.
+	// The reviewer can start reading while the review session fixes what it left, and then the code is checked
+	// pass by pass. Findings appear as each pass finishes.
 	await options.onReview?.(parsed.review);
-	const onStart = runGroup(options.onStart);
-	if (tasks.length > 0) {
-		options.onProgress({ kind: 'status', message: `Checking the implementation: ${reviewerNames(tasks)}…` });
-	}
-	const reviewing = runReviewers(repo, changes, parsed.review, tasks, guidance, { paths: options.paths, models: options.models, agent, onProgress: options.onProgress, onStart });
-	const repaired = incomplete ? await repairReview(repo, changes, parsed, { ...options, onStart }) : parsed;
-	if (repaired.review !== parsed.review) {
+	const follow = cancellable(options.onStart);
+	let current = incomplete ? await repairReview(repo, changes, parsed, { ...options, onStart: follow.onStart }) : parsed;
+	if (current.review !== parsed.review) {
 		// Positions are in the files as of the first pass; its snapshot moves them along with later edits.
-		await saveReview(repo.gitDir, repaired.review);
-		if (tasks.length > 0) {
-			await options.onReview?.(repaired.review);
-		}
+		await saveReview(repo.gitDir, current.review);
+		await options.onReview?.(current.review);
 	}
-	return finishReviewers(repo, repaired, await reviewing);
+	if (!follow.cancelled()) {
+		current = await runPasses(repo, changes, current, setup, passes, { ...options, onStart: follow.onStart });
+	}
+	if (tasks.length === 0 || follow.cancelled()) {
+		return current;
+	}
+	options.onProgress({ kind: 'status', message: `Deep check: ${reviewerNames(tasks)}…` });
+	const outcomes = await runReviewers(repo, changes, current.review, tasks, guidance, { paths: options.paths, models: options.models, agent, onProgress: options.onProgress, onStart: runGroup(follow.onStart) });
+	return finishReviewers(repo, current, outcomes);
+}
+
+/**
+ * Runs the given passes over a saved review, one after another, all in one session. After each, its findings
+ * replace the ones it reported before and the review is saved and shown. A pass that fails is recorded with its
+ * error and the next one runs; cancelling stops the passes.
+ *
+ * Which session, depends on who wrote the review. A new agent that wrote it runs the passes too, as further turns
+ * of its session: it has read the code and is nobody's author. A fork of the coding session explains the code
+ * best, but would check its own work, and carries the whole coding session along; a new agent is started for its
+ * passes instead, one for all of them, which reads the review and the diff first. The same goes for a review
+ * that has no session to continue, such as one written by the skill; there the new agent's session becomes the
+ * review's, so that updates have a session to continue.
+ */
+async function runPasses(repo: Workspace, changes: ChangeSet, result: GenerateResult, setup: ReviewSetup, passes: readonly PassDef[], options: GenerateOptions): Promise<GenerateResult> {
+	const { review, warnings } = result;
+	const files = [...new Set([...changes.files.map((f) => f.path), ...review.categories.flatMap((c) => c.sections.map((s) => s.file))])];
+	const first = review.source;
+	const reviewAgent = first.agent ?? 'claude';
+	// The session the passes run in, once there is one.
+	let session: { agent: AgentKind; sessionId: string; cwd: string } | undefined;
+	// Whether that session wrote the review, and whether it is the review's session, which later updates continue.
+	let wrote = false;
+	let adopted = !first.reviewSessionId;
+	if (first.kind === 'fresh' && first.reviewSessionId && first.reviewCwd && existsSync(first.reviewCwd) && availableAgent(reviewAgent, options.paths) === reviewAgent) {
+		session = { agent: reviewAgent, sessionId: first.reviewSessionId, cwd: first.reviewCwd };
+		wrote = adopted = true;
+	}
+	for (const [i, pass] of passes.entries()) {
+		const source = review.source;
+		const started = Date.now();
+		const start = async () => {
+			const resume = session;
+			const agent = resume?.agent ?? availableAgent(options.newAgent, options.paths);
+			const cwd = resume?.cwd ?? repo.root;
+			const prompt = buildPassPrompt(pass, changes, review, setup.guidance, resume ? { kind: wrote ? 'resumed' : 'continued' } : { kind: 'fresh', root: repo.root, reviewFile: reviewPath(repo.gitDir) });
+			writeFileSync(path.join(reviewDir(repo.gitDir), `pass-${pass.id}.md`), prompt);
+			options.onProgress({ kind: 'status', message: `Pass ${i + 1} of ${passes.length}: ${pass.name}${resume ? '' : `, in a new ${AGENT_NAMES[agent]} agent`}…` });
+			const run = runAgent({
+				agent,
+				paths: options.paths,
+				cwd,
+				repoRoot: repo.root,
+				prompt,
+				model: options.models[agent],
+				resumeSessionId: resume?.sessionId,
+				schema: PASS_SCHEMA,
+				...repo.agent,
+				onProgress: (p) => options.onProgress(p.kind === 'status' ? p : { kind: p.kind, message: `[${pass.name}] ${p.message}` })
+			});
+			options.onStart?.(run);
+			return { result: await run.result, agent, cwd, resumed: resume };
+		};
+		const earlier = (review.passes ?? []).filter((p) => p.id !== pass.id);
+		let record: PassRun = { id: pass.id, name: pass.name };
+		try {
+			let done: Awaited<ReturnType<typeof start>>;
+			try {
+				done = await start();
+			} catch (e) {
+				// The session may have been deleted; a new agent reads the review and takes over.
+				if (!session || !isMissingSession(e)) {
+					throw e;
+				}
+				adopted ||= wrote;
+				wrote = false;
+				session = undefined;
+				done = await start();
+			}
+			const sourceId = passSource(pass.id);
+			const { summary } = applyFindings(review, repo.root, { id: sourceId }, files, done.result.output);
+			const found = findingsOf(review, sourceId);
+			const sessionId = done.result.sessionId ?? done.resumed?.sessionId;
+			// Without a session id the next pass cannot continue this one, and starts an agent of its own.
+			session = sessionId ? { agent: done.agent, sessionId, cwd: done.cwd } : undefined;
+			const costUsd = (source.costUsd ?? 0) + (done.result.costUsd ?? 0) || undefined;
+			review.source = adopted ? { ...source, agent: done.agent, reviewSessionId: sessionId, reviewCwd: done.cwd, model: done.result.model ?? source.model, costUsd } : { ...source, costUsd };
+			record = { ...record, findings: found.length, level: maxLevel(found), summary: summary || undefined, costUsd: done.result.costUsd, durationMs: Date.now() - started, sessionId };
+		} catch (e) {
+			const message = e instanceof Error ? e.message : String(e);
+			if (message === 'Cancelled.') {
+				break;
+			}
+			warnings.push(`The ${pass.name} pass failed: ${message.split('\n')[0]}`);
+			record = { ...(review.passes?.find((p) => p.id === pass.id) ?? record), error: message.split('\n')[0] };
+		}
+		review.passes = [...earlier, record];
+		await saveReview(repo.gitDir, review);
+		await options.onReview?.(review);
+	}
+	return { review, warnings };
+}
+
+/** The current review, for work that adds to it instead of writing a new one. It has to describe the files as they are. */
+async function currentReview(repo: Workspace, changes: ChangeSet, then: string): Promise<Review> {
+	const review = await loadReview(repo.gitDir);
+	if (!review) {
+		throw new Error('There is no review yet. Generate one first.');
+	}
+	const delta = await reviewDelta(repo, review, changes);
+	if (!delta || delta.length > 0) {
+		throw new Error(`Files changed since the review was written. Update the review first; ${then}`);
+	}
+	return review;
+}
+
+/**
+ * Runs passes again over the current review, in place of what they found before: all enabled ones, or the given
+ * ones. For when their instructions changed, or a pass was added.
+ */
+async function rerunPasses(repo: Workspace, changes: ChangeSet, options: GenerateOptions, ids?: readonly string[]): Promise<GenerateResult> {
+	const review = await currentReview(repo, changes, 'the update applies the checks of the passes to the edited code.');
+	const setup = await loadReviewSetup(repo, changes.files.map((f) => f.path));
+	const passes = setup.passes.filter((p) => (ids ? ids.includes(p.id) : p.enabled));
+	if (passes.length === 0) {
+		throw new Error('No pass is enabled. Enable one in the review setup.');
+	}
+	return runPasses(repo, changes, { review, warnings: [...setup.warnings] }, setup, passes, options);
 }
 
 /** Merges what the reviewer agents reported into the review and saves it. */
@@ -339,14 +540,7 @@ async function finishReviewers(repo: Workspace, result: GenerateResult, outcomes
  * for when their instructions changed. The review itself stays as it is, so it has to be up to date.
  */
 async function rerunReviewers(repo: Workspace, changes: ChangeSet, options: GenerateOptions): Promise<GenerateResult> {
-	const review = await loadReview(repo.gitDir);
-	if (!review) {
-		throw new Error('There is no review yet. Generate one first.');
-	}
-	const delta = await reviewDelta(repo, review, changes);
-	if (!delta || delta.length > 0) {
-		throw new Error('Files changed since the review was written. Update the review first; that runs the reviewers too.');
-	}
+	const review = await currentReview(repo, changes, 'then run the deep check.');
 	const { guidance, reviewers } = await loadReviewSetup(repo, changes.files.map((f) => f.path));
 	const tasks = reviewerTasks(reviewers, changes);
 	if (tasks.length === 0) {
@@ -355,11 +549,11 @@ async function rerunReviewers(repo: Workspace, changes: ChangeSet, options: Gene
 	// Reviewers that no longer have files leave with their findings.
 	const kept = new Set(tasks.map((t) => t.reviewer.id));
 	for (const item of review.categories.flatMap((c) => [c, ...c.sections])) {
-		const concerns = (item.concerns ?? []).filter((c) => !c.source || kept.has(c.source));
+		const concerns = (item.concerns ?? []).filter((c) => !c.source || isPassSource(c.source) || kept.has(c.source));
 		item.concerns = concerns.length > 0 ? concerns : undefined;
 	}
 	review.reviewers = undefined;
-	options.onProgress({ kind: 'status', message: `Checking the implementation: ${reviewerNames(tasks)}…` });
+	options.onProgress({ kind: 'status', message: `Deep check: ${reviewerNames(tasks)}…` });
 	const agent = availableAgent(review.source.agent ?? options.newAgent, options.paths);
 	const outcomes = await runReviewers(repo, changes, review, tasks, guidance, { paths: options.paths, models: options.models, agent, onProgress: options.onProgress, onStart: runGroup(options.onStart) });
 	return finishReviewers(repo, { review, warnings: [...reviewers.warnings] }, outcomes);
@@ -452,7 +646,11 @@ async function updateReview(repo: Workspace, changes: ChangeSet, previous: Revie
 		.filter(Boolean)
 		.join(', ');
 
-	const { guidance, reviewers } = await loadReviewSetup(repo, changes.files.map((f) => f.path));
+	const setup = await loadReviewSetup(repo, changes.files.map((f) => f.path));
+	const { guidance, reviewers } = setup;
+	// The passes whose instructions the review session has seen; it is told the others in full.
+	const ran = new Set((previous.passes ?? []).filter((p) => !!p.sessionId && p.sessionId === previous.source.reviewSessionId).map((p) => p.id));
+	const checks = (resume: boolean) => passChecks(setup.passes, resume ? ran : new Set());
 	// The review's agent updates it; when its CLI is gone, the other one starts over from the review file.
 	const agent = availableAgent(previous.source.agent ?? 'claude', options.paths);
 	const run = async (resume: boolean) => {
@@ -467,7 +665,7 @@ async function updateReview(repo: Workspace, changes: ChangeSet, previous: Revie
 			paths: options.paths,
 			cwd,
 			repoRoot: repo.root,
-			prompt: savePrompt(repo, buildUpdatePrompt(repo.root, changes, reviewPath(repo.gitDir), updateFile, mode, guidance)),
+			prompt: savePrompt(repo, buildUpdatePrompt(repo.root, changes, reviewPath(repo.gitDir), updateFile, mode, guidance, checks(resume))),
 			model: options.models[agent],
 			resumeSessionId: resume ? previous.source.reviewSessionId : undefined,
 			schema: UPDATE_SCHEMA,
@@ -503,16 +701,17 @@ async function updateReview(repo: Workspace, changes: ChangeSet, previous: Revie
 		model: result.model ?? options.models[agent] ?? (resumed ? previous.source.model : undefined),
 		costUsd: (previous.source.costUsd ?? 0) + (result.costUsd ?? 0)
 	});
-	updated.warnings.push(...reviewers.warnings);
+	updated.warnings.push(...setup.warnings);
 
-	// The reviewers check the files that changed again; each continues its own session, which knows the rest.
+	// With the deep check set to follow updates too, the reviewers check the files that changed again; each
+	// continues its own session, which knows the rest.
 	const edited = new Set(files.filter((f) => f.reason !== 'removed').map((f) => f.path));
-	const tasks = (options.reviewers ?? 'always') === 'always' ? reviewerTasks(reviewers, changes, edited) : [];
+	const tasks = (options.reviewers ?? 'off') === 'always' ? reviewerTasks(reviewers, changes, edited) : [];
 	if (tasks.length === 0) {
 		return updated;
 	}
 	await options.onReview?.(updated.review);
-	options.onProgress({ kind: 'status', message: `Checking the edited files: ${reviewerNames(tasks)}…` });
+	options.onProgress({ kind: 'status', message: `Deep check of the edited files: ${reviewerNames(tasks)}…` });
 	const outcomes = await runReviewers(repo, changes, updated.review, tasks, guidance, {
 		paths: options.paths,
 		models: options.models,

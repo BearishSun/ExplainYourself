@@ -13,6 +13,7 @@ import { FileDiff, LineRange } from '../core/diff';
 import { generateReview, GenerateOptions, GenerateSource, ReviewerMode } from '../core/generate';
 import { migrateRepositoryData } from '../core/legacy';
 import { P4Base, P4Shadow } from '../core/p4shadow';
+import { sessionCacheDir, warmSessionDigests } from '../core/sessions';
 import { adoptSnapshot, computeFingerprints, DELETED, loadReview, Review, ReviewCategory, ReviewSection, reviewDir, saveReview, SectionNote } from '../core/review';
 import { loadSubmoduleSelection, saveSubmoduleSelection, Workspace } from '../core/workspace';
 import { config, log } from './util';
@@ -548,6 +549,22 @@ export class AppState implements vscode.Disposable {
 	}
 
 	/** Generates or updates the review. Returns true when an update found nothing to re-review. */
+	/** The profiles whose transcripts were read ahead in this window. */
+	private readonly warmedSessions = new Set<string>();
+
+	/**
+	 * Reads the transcripts that changed since the last session search ahead of time, once per window and
+	 * profile, so that generating a review does not wait for the search. The review panel calls it when it shows.
+	 */
+	warmSessionSearch(): void {
+		const repo = this.repo;
+		if (!repo || this.warmedSessions.has(repo.agent.configDir)) {
+			return;
+		}
+		this.warmedSessions.add(repo.agent.configDir);
+		void warmSessionDigests(repo.root, config().get<number>('sessionSearchDays', 14), { configDir: repo.agent.configDir, cacheDir: sessionCacheDir() });
+	}
+
 	async generate(source: GenerateSource, paths: AgentPaths, chooseSession?: GenerateOptions['chooseSession'], chooseBase?: GenerateOptions['chooseBase']): Promise<boolean> {
 		const repo = this.repo;
 		if (!repo || (this.generation && !this.generation.done)) {
@@ -555,8 +572,8 @@ export class AppState implements vscode.Disposable {
 		}
 		let upToDate = false;
 
-		// A reviewer pass leaves the review on screen, like the passes that follow a new review.
-		const state: GenerationState = { log: [], done: false, followUp: source.kind === 'reviewers' };
+		// Passes and the deep check leave the review on screen, as they do when they follow a new review.
+		const state: GenerationState = { log: [], done: false, followUp: source.kind === 'reviewers' || source.kind === 'passes' };
 		this.generation = state;
 		this.generationEmitter.fire();
 		try {
@@ -564,9 +581,11 @@ export class AppState implements vscode.Disposable {
 				paths,
 				models: agentModels(),
 				newAgent: newAgent(),
-				reviewers: config().get<ReviewerMode>('reviewers', 'always'),
+				reviewers: config().get<ReviewerMode>('reviewers', 'off'),
+				passes: config().get<boolean>('passes', true),
 				source,
 				sessionMaxAgeDays: config().get<number>('sessionSearchDays', 14),
+				sessionCacheDir: sessionCacheDir(),
 				onProgress: (p) => {
 					state.log.push(p);
 					this.generationEmitter.fire();

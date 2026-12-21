@@ -5,8 +5,8 @@ import { AgentKind, AgentModels, AgentPaths, AgentProgress, AgentRun, isMissingS
 import { ChangeSet } from './changes';
 import { isApiSection } from './focus';
 import { ReviewGuidance } from './guidance';
-import { FINDING_RULES, sourceNote } from './prompt';
-import { bySeverity, Concern, concerns, Review, ReviewCategory, ReviewerRun, ReviewSection } from './review';
+import { findingRules, sourceNote } from './prompt';
+import { bySeverity, Concern, concerns, findingsOf, maxLevel, Review, ReviewCategory, ReviewerRun, ReviewSection } from './review';
 import { REVIEW_PROMPT_START } from './sessions';
 import { vcsTerms } from './vcs';
 import { Workspace } from './workspace';
@@ -27,6 +27,8 @@ export interface ReviewerDef {
 	name: string;
 	/** What the reviewer knows about its area, in Markdown. Empty for the plain general reviewer. */
 	instructions: string;
+	/** The file all of the instructions come from, when they come from one file. */
+	file?: string;
 }
 
 interface Area {
@@ -161,9 +163,12 @@ async function loadFile(file: string, prefix: string, config: ReviewerConfig): P
 		let name = str(def.name);
 		let instructions = str(def.prompt);
 		const ref = str(def.instructions);
+		// A pass points the review session at the file instead of repeating its text.
+		let source: string | undefined;
 		if (ref) {
 			try {
 				const parsed = frontMatter(await fs.readFile(path.resolve(path.dirname(file), ref), 'utf8'));
+				source = instructions || id === GENERAL_REVIEWER ? undefined : path.resolve(path.dirname(file), ref);
 				instructions = [instructions, parsed.body].filter(Boolean).join('\n\n');
 				name ||= parsed.name;
 			} catch {
@@ -178,7 +183,7 @@ async function loadFile(file: string, prefix: string, config: ReviewerConfig): P
 		// Every repository can add to the general reviewer; the others are its own.
 		const full = id === GENERAL_REVIEWER ? GENERAL_REVIEWER : prefix + id;
 		const general = id === GENERAL_REVIEWER ? config.reviewers.get(GENERAL_REVIEWER)?.instructions : '';
-		config.reviewers.set(full, { id: full, name: name || (id === GENERAL_REVIEWER ? 'General' : id), instructions: [general, instructions].filter(Boolean).join('\n\n') });
+		config.reviewers.set(full, { id: full, name: name || (id === GENERAL_REVIEWER ? 'General' : id), instructions: [general, instructions].filter(Boolean).join('\n\n'), file: source });
 		ids.set(id, full);
 	}
 
@@ -249,6 +254,32 @@ export function assignFile(config: ReviewerConfig, file: string): { scrutiny: Sc
 	return { scrutiny, reviewer: reviewer === NO_REVIEWER ? null : reviewer };
 }
 
+/**
+ * Where to find the notes on the areas of the code that have changed files: the instructions of the reviewers
+ * the config assigns the files to. The review and its passes read them as background; the deep check runs an
+ * agent of its own per reviewer. Empty when no area has notes.
+ */
+export function areaNotes(config: ReviewerConfig, files: readonly string[]): string {
+	const areas = new Map<string, string[]>();
+	for (const file of files) {
+		const { reviewer } = assignFile(config, file);
+		if (reviewer && config.reviewers.get(reviewer)?.instructions) {
+			areas.set(reviewer, [...(areas.get(reviewer) ?? []), file]);
+		}
+	}
+	if (areas.size === 0) {
+		return '';
+	}
+	const list = (paths: string[]) => (paths.length > 6 ? `${paths.slice(0, 6).join(', ')} and ${paths.length - 6} more` : paths.join(', '));
+	const out = [...areas].map(([id, paths]) => {
+		const def = config.reviewers.get(id)!;
+		const where = id === GENERAL_REVIEWER ? 'All other files' : list(paths);
+		return def.file ? `- ${def.name}: ${def.file}\n  For: ${where}` : `- ${def.name}, for: ${where}\n${def.instructions.replace(/^/gm, '  > ')}`;
+	});
+	return `The project has notes on parts of its code: their main types, the rules every change has to keep, and what typically goes wrong there. Before you judge the files of an area, read its notes, unless you read them earlier in this session. Notes written for a reviewer agent address you as that reviewer; take from them what bears on what you check.
+${out.join('\n')}`;
+}
+
 export interface ReviewerFile {
 	path: string;
 	scrutiny: Scrutiny;
@@ -302,15 +333,6 @@ export const REVIEWER_SCHEMA = {
 		}
 	}
 } as const;
-
-const CHECKLIST = `## What to look for
-Correctness comes first:
-- **Logic**: wrong or inverted conditions, off-by-one errors, a wrong variable or operator, cases of an enum or a variant that are not handled, integer overflow and truncation, signed and unsigned values mixed.
-- **State and lifetime**: use after free or after move, dangling references, pointers and iterators, leaks, double release, uninitialized members, objects used before they are set up or after they are shut down.
-- **Concurrency**: data used from several threads without the lock or the threading rule the surrounding code follows, lock order, a check and its use that another thread can come between, blocking calls on threads that must not block.
-- **Error paths**: failures that are ignored, early returns that skip cleanup, state left half-changed.
-- **Contracts**: callers, overrides and implementations of other platforms that the change did not update; changed defaults, units or ranges; stored or transmitted formats that change without a version or a migration.
-- **Removed code**: behavior that disappeared while something still relies on it.`;
 
 const SCRUTINY_RULES = `Each file has a scrutiny, which says how much its code matters:
 - high: a mistake here is costly. Read every changed function in full, and its callers. Follow each changed path to its end, error paths included. Add a \`Read\` finding for each part you could not fully verify.
@@ -367,7 +389,7 @@ The sections the review split them into, each with its id, and the findings the 
 
 ${digest(review, task, changes)}`;
 	const output = `## Findings
-${FINDING_RULES}
+${findingRules()}
 - file and line: where the problem is, in the ${terms.new} version; take the line from the "new" column of the annotated diff or from the file. For removed code, the line after which it was removed. section: only for a problem outside the changed code, such as a caller in another file that the change breaks; give the id of the section whose change causes it.
 - Report only what you confirmed in the code. Say when and how the problem happens: which input, state or order of calls. Leave out what you could not confirm, or, when the risk is real, add a \`Read\` finding that says what to check.
 - Leave out what the review already reports for your files ("already reported" above), also when you would word it better or can add detail. Report it again only when it is more severe than the review says, and then say what makes it so.
@@ -425,10 +447,8 @@ ${categoryDigest(review, task)}
 ${files}
 ${area}
 
-${CHECKLIST}
-
-### Review rules
-The review already checked the changes against the rules below while it explained them. Report what it missed in your files.
+## What to look for
+Correctness comes first. The review already checked the changes against the rules below while it explained them. Report what it missed in your files.
 
 ${guidance.rules}${instructions}
 
@@ -455,7 +475,7 @@ function normalizeFile(root: string, raw: string): string {
  * Each finding goes to the section that holds its line, otherwise to the section it names or the nearest
  * section of its file, otherwise to the category with most of the reviewer's files. Returns the number added.
  */
-export function applyFindings(review: Review, root: string, reviewer: ReviewerDef, files: readonly string[], raw: unknown): { added: number; summary: string } {
+export function applyFindings(review: Review, root: string, reviewer: { id: string }, files: readonly string[], raw: unknown): { added: number; summary: string } {
 	const mine = new Set(files);
 	const sections = review.categories.flatMap((c) => c.sections);
 	for (const s of sections) {
@@ -615,8 +635,8 @@ export function applyReviewerOutcomes(review: Review, root: string, outcomes: re
 			continue;
 		}
 		const { summary } = applyFindings(review, root, task.reviewer, run.files, output);
-		const findings = review.categories.reduce((n, c) => n + [c, ...c.sections].reduce((m, x) => m + (x.concerns ?? []).filter((k) => k.source === run.id).length, 0), 0);
-		runs.set(run.id, { ...run, files, summary: summary || undefined, findings });
+		const found = findingsOf(review, run.id);
+		runs.set(run.id, { ...run, files, summary: summary || undefined, findings: found.length, level: maxLevel(found) });
 		review.source.costUsd = (review.source.costUsd ?? 0) + (costUsd ?? 0) || undefined;
 	}
 	review.reviewers = runs.size > 0 ? [...runs.values()] : undefined;

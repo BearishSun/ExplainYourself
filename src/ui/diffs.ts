@@ -4,7 +4,7 @@ import * as vscode from 'vscode';
 import { LineMap } from '../core/anchors';
 import { indexRanges } from '../core/coverage';
 import { DiffLine, FileDiff, Hunk, LineRange, mapRange } from '../core/diff';
-import { bySeverity, levelOf, ReviewCategory, ReviewSection } from '../core/review';
+import { bySeverity, findingSources, levelOf, ReviewCategory, ReviewSection } from '../core/review';
 import { hunksInRanges, selectHunks, selectLines } from '../core/stager';
 import { AppState } from './state';
 import { config, DiffView, docContext, DocContext, errorMessage, log, parseVirtualUri, SCHEME, Side, uiTerms, virtualUri } from './util';
@@ -710,9 +710,9 @@ export class DiffController implements vscode.Disposable {
 		});
 		// Most severe first; the icon tells the level of the finding, as the colors of the review panel do.
 		const icons = { critical: '$(error)', medium: '$(warning)', read: '$(eye)', low: '$(info)' };
-		const reviewers = new Map((this.state.review?.reviewers ?? []).map((r) => [r.id, r.name]));
+		const sources = findingSources(this.state.review);
 		const concerns = bySeverity(a.section.concerns ?? [])
-			.map((c) => `- ${icons[levelOf(c)]} ${c.tag ? `**${c.tag}:** ` : ''}${c.text}${c.source ? ` _(${reviewers.get(c.source) ?? c.source} reviewer)_` : ''}`)
+			.map((c) => `- ${icons[levelOf(c)]} ${c.tag ? `**${c.tag}:** ` : ''}${c.text}${c.source ? ` _(${sources.get(c.source) ?? c.source})_` : ''}`)
 			.join('\n');
 		const body = new vscode.MarkdownString(
 			(a.section.summary || '_No summary._') + (concerns ? `\n\n$(warning) **Check**\n\n${concerns}` : '') + (links.length ? `\n\n$(link) Related: ${links.join(' · ')}` : ''),

@@ -43,11 +43,13 @@ pkg.contributes = {
 		cmd('explainYourself.selectSubmodules', 'Select Submodules to Review…'),
 		cmd('explainYourself.setSubmodules', 'Set Submodules to Review'),
 		cmd('explainYourself.showPrompt', 'Show Last Prompt Sent to the Agent'),
+		cmd('explainYourself.setup', 'Review Setup (Rules, Passes and Reviewers)', 'settings'),
 		cmd('explainYourself.editReviewRules', 'Edit Review Rules'),
 		cmd('explainYourself.editReviewers', 'Edit Reviewers (Areas, Scrutiny and Reviewer Agents)'),
-		cmd('explainYourself.runReviewers', 'Run the Reviewer Agents Again'),
+		cmd('explainYourself.runPasses', 'Run the Passes Again'),
+		cmd('explainYourself.runReviewers', 'Run the Deep Check (Reviewer Agents)'),
 		cmd('explainYourself.commit', 'Commit Staged Changes…', 'git-commit'),
-		cmd('explainYourself.setReviewerMode', 'Set When Reviewer Agents Run'),
+		cmd('explainYourself.setReviewerMode', 'Set When the Deep Check Runs'),
 		cmd('explainYourself.stageUncovered', 'Stage Changes Not Covered by the Review'),
 		cmd('explainYourself.stageSection', 'Stage Section', 'check'),
 		// The same command without an icon: comment title bars then show its name, a larger target than an icon.
@@ -158,9 +160,14 @@ pkg.contributes = {
 			'explainYourself.reviewers': {
 				type: 'string',
 				enum: ['always', 'newReviews', 'off'],
-				enumDescriptions: ['After new reviews and after updates', 'After new reviews only', 'Never'],
-				default: 'always',
-				description: 'When reviewer agents check the implementation of the changes. Once the review is written, one agent starts per reviewer of .explainyourself/reviewers.json that has changed files, and a general one for the other files. They report findings with a severity; an update continues their sessions for the edited files.'
+				enumDescriptions: ['After new reviews and after updates', 'After new reviews only', 'Only when you start it'],
+				default: 'off',
+				description: 'When the deep check runs by itself. It starts one new agent per reviewer of .explainyourself/reviewers.json that has changed files, and a general one for the other files; each reads its files from scratch. Thorough, but several times the cost of the review; the passes are the cheaper check.'
+			},
+			'explainYourself.passes': {
+				type: 'boolean',
+				default: true,
+				description: 'After a new review, check the code again in passes: one agent looks for one kind of problem per pass (correctness, architecture, performance, documentation, code style, and the passes of the repository) and adds its findings. A new agent that wrote the review runs them itself; after a review by a fork of the coding session, a new agent is started for them. Off: the review checks for the same kinds of problems while it is written, in one turn, which is cheaper and less thorough.'
 			},
 			'explainYourself.spotCheckPercent': {
 				type: 'number',

@@ -1,6 +1,10 @@
-// End-to-end check of the reviewer agents, the sections of high importance and the commit message, with real agent runs on a
-// scratch repository: a review, the reviewers of its areas, an update after a fix, and a commit of everything.
-// Usage: node scripts/e2e-reviewers.js [model]
+// End-to-end check of the passes, the deep check, the sections of high importance and the commit message, with
+// real agent runs on a scratch repository: a review, what checks it afterwards, an update after a fix, and a
+// commit of everything.
+// Usage: node scripts/e2e-reviewers.js [model] [passes|fork|deep]
+//   passes (default): a new agent writes the review and checks the code pass by pass;
+//   fork: a fork of a coding session writes the review, and a new agent is started for the passes (Claude only);
+//   deep: one reviewer agent per area instead of the passes.
 const { agentModels, agentPaths } = require('./agent-paths');
 const { execFileSync } = require('child_process');
 const fs = require('fs');
@@ -14,6 +18,8 @@ const { focusSections, isApiSection } = require('../out/core/focus.js');
 const { commitMessageRequest, commitStaged, planCommit, suggestCommitMessage, tagMessage } = require('../out/core/commit.js');
 
 const model = process.argv[2] || 'claude-sonnet-5-5';
+const deep = process.argv[3] === 'deep';
+const fork = process.argv[3] === 'fork';
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'explainyourself-e2e-'));
 const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' });
 const write = (name, text) => {
@@ -129,6 +135,9 @@ function print(review, diffs) {
 			(s.concerns ?? []).forEach((x) => console.log(`      check ${x.severity} [${x.tag}]${x.source ? ` (${x.source})` : ''} ${x.text}`));
 		}
 	}
+	(review.passes ?? []).forEach((p) =>
+		console.log(`Pass ${p.name}: ${p.findings} finding(s), ${((p.durationMs ?? 0) / 1000).toFixed(0)} s, $${(p.costUsd ?? 0).toFixed(3)}${p.error ? `, FAILED ${p.error}` : ''}. ${p.summary ?? ''}`)
+	);
 	(review.reviewers ?? []).forEach((r) => console.log(`Reviewer ${r.name}: ${r.files.join(', ')} -> ${r.findings} finding(s)${r.error ? `, FAILED ${r.error}` : ''}. ${r.summary ?? ''}`));
 	console.log(`Sections, as [category, high importance, regular importance]: ${JSON.stringify(review.categories.map((c) => [c.title, c.sections.filter((s) => focus.has(s.id)).length, c.sections.filter((s) => !focus.has(s.id)).length]))}`);
 }
@@ -139,17 +148,29 @@ function print(review, diffs) {
 	const options = {
 		paths,
 		...agentModels(model),
-		reviewers: 'always',
+		reviewers: deep ? 'always' : 'off',
+		passes: !deep,
 		sessionMaxAgeDays: 1,
 		onProgress: (p) => console.log(`[${p.kind}] ${p.message.slice(0, 150).replace(/\n/g, ' ')}`)
 	};
+	let source = { kind: 'fresh' };
+	if (fork) {
+		// A tiny session that states the intent, standing in for the session that wrote the code.
+		const seed = 'Remember this about the uncommitted changes here: BlockPool::Release was added because the streaming system returns blocks when a texture is unloaded. Reply OK.';
+		const out = execFileSync(paths.claude, ['-p', '--model', model, '--output-format', 'json'], { cwd: dir, encoding: 'utf8', input: seed, shell: process.platform === 'win32' });
+		const sessionId = JSON.parse(out).session_id;
+		console.log(`Coding session ${sessionId}`);
+		source = { kind: 'session', session: { agent: 'claude', sessionId, cwd: dir, transcript: '', title: 'seed', lastActive: new Date(), editedFiles: {}, writtenLines: 0, lastEdit: null, mentionsChange: false } };
+	}
 	let started = Date.now();
-	let { review, warnings } = await generateReview(repo, { ...options, source: { kind: 'fresh' } });
+	let { review, warnings } = await generateReview(repo, { ...options, source });
 	console.log(`\nGenerated in ${((Date.now() - started) / 1000).toFixed(1)} s, cost $${review.source.costUsd?.toFixed(3)}`);
+	console.log(`Review by ${review.source.kind}, session ${review.source.reviewSessionId}; passes ran in ${[...new Set((review.passes ?? []).map((p) => p.sessionId))].join(', ')}`);
 	warnings.forEach((w) => console.log(`WARNING ${w}`));
 	print(review, await loadFullDiff(repo));
 
-	// Fix the planted bug; the update continues the reviewers' sessions for the edited file.
+	// Fix the planted bug. The update applies the checks of the passes to the edit, or continues the reviewers'
+	// sessions for the edited file.
 	write('engine/gpu/BlockPool.cpp', poolSource(buggy.replace('blockIndex > (int)mUsed.size()', 'blockIndex >= (int)mUsed.size()')));
 	started = Date.now();
 	({ review, warnings } = await generateReview(repo, { ...options, source: { kind: 'update' } }));

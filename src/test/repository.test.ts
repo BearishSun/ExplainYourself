@@ -9,13 +9,13 @@ import { LineMap, matchLines } from '../core/anchors';
 import { changedLines, deriveOldRange, findCoverage, indexRanges, sectionStatus, snapSections } from '../core/coverage';
 import { DiffLine, mapLine, parseDiff } from '../core/diff';
 import { buildChangeSet } from '../core/changes';
-import { reviewDelta } from '../core/generate';
+import { finishReview, finishUpdate, reviewDelta } from '../core/generate';
 import { needsAgent, planUpdate, renderUpdate } from '../core/update';
 import { Repository } from '../core/repository';
 import { findInstructionFiles, loadGuidance, DEFAULT_REVIEW_RULES, repositoryRulesFile } from '../core/guidance';
 import { buildPrompt } from '../core/prompt';
 import { findSessions, REVIEW_PROMPT_START, REVIEW_SESSION_NAME } from '../core/sessions';
-import { adoptSnapshot, computeFingerprints, loadReview, loadSnapshot, mergeUpdate, normalizeReview, Review, saveReview, saveSnapshots } from '../core/review';
+import { adoptSnapshot, computeFingerprints, fingerprint, loadReview, loadSnapshot, mergeUpdate, normalizeReview, Review, saveReview, saveSnapshots } from '../core/review';
 import { Workspace } from '../core/workspace';
 import { coverageGaps, longSections, MAX_SECTION_LINES, renderRepair, sectionHeight } from '../core/repair';
 
@@ -388,6 +388,71 @@ test('planUpdate sends only the sections that edits touch, and edited code outsi
 	const moved = await buildChangeSet(repo);
 	const movedPlan = await planUpdate(repo, review, (await reviewDelta(repo, review, moved))!, moved);
 	assert.deepStrictEqual([movedPlan.affected.size, movedPlan.uncovered.length], [0, 1], 'added lines at the top differ from HEAD');
+});
+
+test('a review records the files as its change set saw them, not as they are when it is saved', async () => {
+	const body = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`);
+	const dir = makeRepo({ 'f.ts': lines(...body) });
+	const first = [...body];
+	first[19] = 'line 20 changed';
+	write(dir, 'f.ts', lines(...first));
+	const repo = await Workspace.open(dir);
+	const changes = await buildChangeSet(repo);
+
+	// While the agent writes the review, three lines are added at the top of the file.
+	const second = ['top 1', 'top 2', 'top 3', ...first];
+	write(dir, 'f.ts', lines(...second));
+	const raw = { overview: 'o', categories: [{ title: 'C', oldBehavior: 'o', newBehavior: 'n', sections: [{ file: 'f.ts', title: 's', summary: 's', newStart: 20, newEnd: 20 }] }] };
+	const { review } = await finishReview(repo, changes, raw, { kind: 'fresh' });
+	assert.strictEqual(review.fingerprints['f.ts'], fingerprint(Buffer.from(lines(...first))), 'the version the line numbers refer to');
+	assert.strictEqual(await loadSnapshot(repo.gitDir, review.fingerprints['f.ts']), lines(...first));
+
+	// So the edit counts as made since the review, and the section moves along with it.
+	const later = await buildChangeSet(repo);
+	const delta = await reviewDelta(repo, review, later);
+	assert.deepStrictEqual(delta, [{ path: 'f.ts', reason: 'modified' }]);
+	const plan = await planUpdate(repo, review, delta!, later);
+	assert.deepStrictEqual(plan.base.categories[0].sections[0].newRange, { start: 23, end: 23 });
+
+	// The same goes for an update: the file changes once more while its agent writes.
+	write(dir, 'f.ts', lines('top 0', ...second));
+	const updated = (await finishUpdate(repo, later, plan, { categories: [] }, review.source)).review;
+	assert.strictEqual(updated.fingerprints['f.ts'], fingerprint(Buffer.from(lines(...second))));
+	assert.strictEqual(await loadSnapshot(repo.gitDir, updated.fingerprints['f.ts']), lines(...second));
+	assert.deepStrictEqual(updated.categories[0].sections[0].newRange, { start: 23, end: 23 });
+	const last = await buildChangeSet(repo);
+	const next = await planUpdate(repo, updated, (await reviewDelta(repo, updated, last))!, last);
+	assert.deepStrictEqual(next.base.categories[0].sections[0].newRange, { start: 24, end: 24 });
+});
+
+test('an update removes the sections it looked at that no longer cover a change', async () => {
+	const body = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`);
+	const dir = makeRepo({ 'f.ts': lines(...body) });
+	const first = [...body];
+	first[4] = 'line 5 changed';
+	first[19] = 'line 20 changed';
+	write(dir, 'f.ts', lines(...first));
+	const repo = await Workspace.open(dir);
+	const section = (line: number) => ({ file: 'f.ts', title: `line ${line}`, summary: 's', newStart: line, newEnd: line });
+	const raw = {
+		overview: 'o',
+		categories: [
+			{ title: 'A', oldBehavior: 'o', newBehavior: 'n', sections: [section(5)] },
+			{ title: 'B', oldBehavior: 'o', newBehavior: 'n', sections: [section(20)] }
+		]
+	};
+	const { review } = await finishReview(repo, await buildChangeSet(repo), raw, { kind: 'fresh' });
+
+	// Line 5 gets its old text back. The agent leaves its section in.
+	const second = [...first];
+	second[4] = body[4];
+	write(dir, 'f.ts', lines(...second));
+	const changes = await buildChangeSet(repo);
+	const plan = await planUpdate(repo, review, (await reviewDelta(repo, review, changes))!, changes);
+	assert.deepStrictEqual([...plan.affected], [review.categories[0].sections[0].id]);
+	const updated = await finishUpdate(repo, changes, plan, { categories: [] }, review.source);
+	assert.deepStrictEqual(updated.review.categories.map((c) => [c.title, c.sections.map((s) => s.title)]), [['B', ['line 20']]]);
+	assert.deepStrictEqual(updated.warnings, ['f.ts: section "line 5" no longer covers a change and was removed.']);
 });
 
 test('changedLines counts the changes inside a section', () => {

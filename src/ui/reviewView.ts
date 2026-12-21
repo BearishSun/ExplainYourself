@@ -2,7 +2,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { LineRange } from '../core/diff';
 import { focusFirst, isApiSection } from '../core/focus';
-import { bySeverity, Concern, levelOf, maxLevel, ReviewSection } from '../core/review';
+import { bySeverity, Concern, findingsOf, findingSources, levelOf, maxLevel, passSource, ReviewSection } from '../core/review';
 import { ClaudeAccount, codexWho, newAgent } from './claude';
 import { AppState } from './state';
 import { config, log } from './util';
@@ -107,15 +107,16 @@ export class ReviewView implements vscode.WebviewViewProvider {
 			return;
 		}
 		const s = this.state;
+		s.warmSessionSearch();
 		const repo = s.repo;
 		const review = s.review;
 		let staged = 0;
 		let total = 0;
 		const reasons = s.focusReasons();
 
-		// Findings name the reviewer that reported them.
-		const reviewerNames = new Map((review?.reviewers ?? []).map((r) => [r.id, r.name]));
-		const findings = (list: Concern[] | undefined) => bySeverity(list ?? []).map((c) => ({ tag: c.tag, text: c.text, level: levelOf(c), source: c.source ? (reviewerNames.get(c.source) ?? c.source) : undefined }));
+		// Findings name the pass or the reviewer that reported them.
+		const sources = findingSources(review);
+		const findings = (list: Concern[] | undefined) => bySeverity(list ?? []).map((c) => ({ tag: c.tag, text: c.text, level: levelOf(c), source: c.source ? (sources.get(c.source) ?? c.source) : undefined }));
 		const categories = (review?.categories ?? []).map((c) => {
 			const sections = focusFirst(c.sections, reasons).map((sec) => {
 				const range = s.newRange(sec);
@@ -196,7 +197,8 @@ export class ReviewView implements vscode.WebviewViewProvider {
 				newAgent: newAgent(),
 				model: config().get<string>('model', 'claude-sonnet-5-5'),
 				codexModel: config().get<string>('codexModel', ''),
-				reviewerMode: config().get<string>('reviewers', 'always'),
+				reviewerMode: config().get<string>('reviewers', 'off'),
+				passesOn: config().get<boolean>('passes', true),
 
 				canCommit: !!repo && !repo.p4,
 				focus: { percent: config().get<number>('spotCheckPercent', 8) },
@@ -208,7 +210,9 @@ export class ReviewView implements vscode.WebviewViewProvider {
 							source: review.source,
 							title: review.title,
 							overview: review.overview,
-							reviewers: (review.reviewers ?? []).map((r) => ({ name: r.name, files: r.files.length, findings: r.findings ?? 0, summary: r.summary ?? '', error: r.error ?? '' })),
+							// The level of the worst finding; reviews written before it was recorded tell it by the findings still there.
+							passes: (review.passes ?? []).map((p) => ({ name: p.name, findings: p.findings ?? 0, level: p.level ?? maxLevel(findingsOf(review, passSource(p.id))) ?? '', summary: p.summary ?? '', error: p.error ?? '', costUsd: p.costUsd ?? 0, minutes: p.durationMs ? p.durationMs / 60000 : 0 })),
+							reviewers: (review.reviewers ?? []).map((r) => ({ name: r.name, files: r.files.length, findings: r.findings ?? 0, level: r.level ?? maxLevel(findingsOf(review, r.id)) ?? '', summary: r.summary ?? '', error: r.error ?? '' })),
 							categories,
 							staged,
 							total,

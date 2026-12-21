@@ -1,0 +1,5 @@
+- title: a short noun phrase.
+- oldBehavior: what the affected code did before the change. Name the components involved and their role. For new functionality, say what was missing.
+- newBehavior: what the code does after the change, and why it changed.
+- concerns (optional): review findings (see "Review checks") that do not belong to a single section, for example duplication between two sections or an architectural problem of the whole category.
+- sections: the regions of code the reviewer must read to understand the category.

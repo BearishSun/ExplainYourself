@@ -101,10 +101,55 @@ export interface ReviewerRun {
 	summary?: string;
 	/** Findings it reported in its last pass. */
 	findings?: number;
+	/** Level of the worst of those findings. */
+	level?: FindingLevel;
 	/** Why its last pass produced nothing. */
 	error?: string;
 }
 
+const PASS_SOURCE = 'pass:';
+
+/** The `source` of the findings a pass reports. */
+export function passSource(id: string): string {
+	return PASS_SOURCE + id;
+}
+
+/** True for findings that came from a pass of the review session, as opposed to a reviewer agent. */
+export function isPassSource(source: string | undefined): boolean {
+	return !!source && source.startsWith(PASS_SOURCE);
+}
+
+/** One run of a pass, as the review records it. */
+export interface PassRun {
+	id: string;
+	name: string;
+	/** Findings it reported. */
+	findings?: number;
+	/** Level of the worst of those findings. */
+	level?: FindingLevel;
+	/** Its verdict, in a sentence or two. */
+	summary?: string;
+	costUsd?: number;
+	durationMs?: number;
+	/** The review session the pass ran in, which therefore knows its instructions. */
+	sessionId?: string;
+	/** Why it produced nothing. */
+	error?: string;
+}
+
+
+/** The findings of the review that name `source` as their origin: a pass or a reviewer. */
+export function findingsOf(review: Review, source: string): Concern[] {
+	return review.categories.flatMap((c) => [c, ...c.sections].flatMap((x) => (x.concerns ?? []).filter((k) => k.source === source)));
+}
+
+/** What to call the origin of a finding, by its `source`: "Correctness pass" or "GPU backends reviewer". */
+export function findingSources(review: Review | undefined): Map<string, string> {
+	return new Map([
+		...(review?.passes ?? []).map((p): [string, string] => [passSource(p.id), `${p.name} pass`]),
+		...(review?.reviewers ?? []).map((r): [string, string] => [r.id, `${r.name} reviewer`])
+	]);
+}
 
 export interface ReviewCategory {
 	id: string;
@@ -153,7 +198,9 @@ export interface Review {
 	files?: string[];
 	/** SHA-1 of each reviewed working tree file at generation time ("deleted" when missing), to detect later edits. */
 	fingerprints: Record<string, string>;
-	/** Reviewer agents that checked the implementation after the review was written. */
+	/** Passes of the review session over the change set, after the review was written: one entry per pass that ran. */
+	passes?: PassRun[];
+	/** Reviewer agents that checked the implementation in a deep check. */
 	reviewers?: ReviewerRun[];
 }
 
@@ -329,9 +376,12 @@ export function isReadTag(tag: string): boolean {
 	return tag.trim().toLowerCase() === READ_TAG.toLowerCase();
 }
 
-/** The findings an agent gives for an item in an update, with the findings of reviewer agents, which it does not own, kept. */
+/**
+ * The findings an agent gives for an item in an update, with the findings of reviewer agents, which it does not
+ * own, kept. The findings of its passes are its own.
+ */
 function ownConcerns(raw: unknown, previous: readonly Concern[] | undefined): Concern[] | undefined {
-	const result = [...(concerns(raw, true) ?? []), ...(previous ?? []).filter((c) => !!c.source)];
+	const result = [...(concerns(raw, true) ?? []), ...(previous ?? []).filter((c) => !!c.source && !isPassSource(c.source))];
 	return result.length > 0 ? bySeverity(result) : undefined;
 }
 
@@ -484,9 +534,14 @@ export function fingerprint(content: Buffer): string {
 	return createHash('sha1').update(content).digest('hex');
 }
 
-export async function computeFingerprints(root: string, files: Iterable<string>): Promise<Record<string, string>> {
+/** Fingerprints of the files as they are on disk, except for the ones in `known`, which keep the fingerprint given there. */
+export async function computeFingerprints(root: string, files: Iterable<string>, known: Readonly<Record<string, string>> = {}): Promise<Record<string, string>> {
 	const result: Record<string, string> = {};
 	for (const f of new Set(files)) {
+		if (known[f] !== undefined) {
+			result[f] = known[f];
+			continue;
+		}
 		try {
 			result[f] = fingerprint(await fs.readFile(path.join(root, f)));
 		} catch {
@@ -507,14 +562,21 @@ function snapshotDir(gitDir: string): string {
  * Keeps a copy of each reviewed file as the review saw it, named by its fingerprint. Section and note
  * positions refer to these versions; diffing them against the current files moves the positions along
  * with later edits. Removes copies the review no longer uses.
+ *
+ * `contents` holds the files as the review saw them, for the ones read back then. Without it, a file is copied
+ * from disk, and only when it still has the fingerprint.
  */
-export async function saveSnapshots(gitDir: string, root: string, files: Iterable<string>, fingerprints: Record<string, string>): Promise<void> {
+export async function saveSnapshots(gitDir: string, root: string, files: Iterable<string>, fingerprints: Record<string, string>, contents?: ReadonlyMap<string, Buffer>): Promise<void> {
 	const dir = snapshotDir(gitDir);
 	await fs.mkdir(dir, { recursive: true });
 	const keep = new Set<string>();
 	for (const file of new Set(files)) {
 		const fp = fingerprints[file];
-		if (fp && fp !== DELETED && (await adoptSnapshot(gitDir, root, file, fp)) !== null) {
+		const seen = contents?.get(file);
+		if (fp && fp !== DELETED && seen && fingerprint(seen) === fp) {
+			await fs.writeFile(path.join(dir, fp), seen);
+			keep.add(fp);
+		} else if (fp && fp !== DELETED && (await adoptSnapshot(gitDir, root, file, fp)) !== null) {
 			keep.add(fp);
 		}
 	}

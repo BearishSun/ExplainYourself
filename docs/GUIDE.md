@@ -43,19 +43,22 @@ The Review view title bar holds **Undo**, **Redo**, the inline ⇄ side-by-side 
 - sections that an edit touches go to the agent, with the edits and the current diff around them;
 - edited code that no section covers, and that differs from HEAD, goes to the agent as new code;
 - files that left the change set lose their sections;
-- files that joined the change set, changed through a new commit, or have no copy are reviewed again in full.
+- files that joined the change set, changed through a new commit, or have no copy are reviewed again in full;
+- a section the agent looked at that no longer covers a change, such as one for code you took out again, is removed.
+
+The copies are of the files as they were when the agent started. You can keep editing while a review or an update is being written: those edits count as made since the review, so the sections move along with them and the next update reviews them.
 
 The extension writes this to `.git/explainyourself/update.md` and resumes the review agent's own session (`claude -p --resume`), so the agent already knows the rest of the change set. The agent returns only the sections and categories that change, by id, and the extension merges them into the review. When the edits touch no reviewed code and add no new code, the update moves the positions without running the agent. If the review session no longer exists, a new agent updates the review from `review.json`. **Full regenerate** reviews the whole change set again.
 
 ## Review rules
 
-Besides explaining the changes, the agent reports what a careful reviewer would push back on. Each finding starts with the tag of the rule it breaks:
+Besides explaining the changes, the agent reports what a careful reviewer would push back on. Each finding starts with the tag of the rule it breaks. The review rules are what the agent checks while it writes the review: correctness, and what applies to all code.
 
-- architecture: **Black box**, **Leaky API**, **Separation**, **Layering**, **Generalization**, **Bolted on**, **Consistency**;
-- code smells: **Hack**, **Duplication**, **Docs**, **Performance**, **Smell**;
-- **Bug** for code that is wrong and will misbehave;
+- **Bug** for code that is wrong and will misbehave, as far as the agent notices it while it explains the code; the thorough search is the correctness pass;
 - **Risk** for risky edge cases and changed behavior, after the rest;
-- **Convention** for changes that break the repository's own instructions.
+- **Hack**, **Duplication** and **Smell**.
+
+Rules for one kind of problem, such as what counts as a bug, architecture, performance, documentation or code style, are not review rules: each kind has a [pass](#passes) of its own, which runs after the review is written.
 
 Each finding has a severity, which colors the warning icon of its section and the bullet of the finding:
 
@@ -69,35 +72,62 @@ A yellow icon means **Read**: the agent found no problem, but asks you to read t
 
 A finding about one section appears on that section: as the warning icon in the panel, colored by its most severe finding, and under **Check** in its summary in the diff. Findings that span sections appear under the category's **Check**.
 
-The agent also reads the instruction files for coding agents that apply to the changed files: `CLAUDE.md`, `AGENTS.md` and `.claude/CLAUDE.md` in the repository root and in every directory on the way to a changed file.
+The agent also reads the instruction files for coding agents that apply to the changed files: `CLAUDE.md`, `AGENTS.md` and `.claude/CLAUDE.md` in the repository root and in every directory on the way to a changed file. The code style pass holds the changes to the conventions they state, with the tag **Convention**.
 
-The rules are a Markdown file you can edit. **Rules** in the panel, or **ExplainYourself: Edit Review Rules**, opens it, creating it with the default rules first. The agent uses the first of these that exists:
+The rules are a Markdown file you can edit, in the [review setup](#review-setup): **Setup** in the panel, or **ExplainYourself: Edit Review Rules**. What you save there is stored in the repository. The agent uses the first of these that exists:
 
 1. `.explainyourself/review-rules.md` in the repository, shared with everyone who works on it;
 2. `~/.explainyourself/review-rules.md`, your own rules for all repositories;
 3. the built-in defaults.
 
-Write each rule as a bullet that starts with its tag in bold, such as `- **Naming**: …`. A rules file written before the **Bug** rule existed still gets bugs reported; add the rule to say what counts as one in your code.
+Write each rule as a bullet that starts with its tag in bold, such as `- **Locking**: …`. A rules file of your own replaces the built-in rules as a whole, so keep the correctness rules in it. A rules file from before the passes existed also holds the rules that are passes now; move those to the passes, or the review and the passes both check for them.
 
 ## Reviewing less: sections of high importance
 
-Reading every changed line does not scale with how much code agents write. Each category therefore lists the sections that need you first, under the heading **High importance**, and leaves the rest of the implementation to the reviewer agents (next section). You can read only these sections and accept the rest with **Stage all** on the category, or read on into the other sections where you want to.
+Reading every changed line does not scale with how much code agents write. Each category therefore lists the sections that need you first, under the heading **High importance**, and leaves the rest of the implementation to the passes (next section). You can read only these sections and accept the rest with **Stage all** on the category, or read on into the other sections where you want to.
 
 A section is of high importance for one of these reasons:
 
 - **API**: the review agent marked it as public API or architecture: declarations in headers and interface files with their documentation, public data layouts and file formats, interfaces exposed to scripts, and the structure of the build. The agent splits sections at the boundary, so a section is either API or implementation: the public part of a class is one section, its private members another.
 - **Findings**: a section whose most severe finding is critical or medium (a red or orange warning icon), or that an agent asks you to read yourself (a yellow one).
-- **Sample**: a random sample of the remaining implementation, 8 % of its changed lines by default (`explainYourself.spotCheckPercent`). Read it to judge how well the reviewers do their job: if you find problems there that no finding mentions, tighten the [review rules](#review-rules) or the reviewers' instructions. The sample is the same every time you open a review, and a new review draws a new one.
+- **Sample**: a random sample of the remaining implementation, 8 % of its changed lines by default (`explainYourself.spotCheckPercent`). Read it to judge how well the passes do their job: if you find problems there that no finding mentions, tighten the [review rules](#review-rules) or the instructions of the passes. The sample is the same every time you open a review, and a new review draws a new one.
 
 The remaining sections of the category follow under **Regular importance**. Both headings show how many of their sections are staged. A category whose sections are all of one kind shows only that heading. The progress grid and **Jump to the next section** follow this order: in each category, the sections of high importance first.
 
 Reviews written before sections were marked count headers and documentation files as API.
 
-## Reviewer agents
+## Passes
 
-The agent that writes the review explains the changes and checks them on the way. Once the review is shown, reviewer agents check the implementation in depth: one agent per reviewer that has changed files, a few at a time, while you already read. Each gets the files of its area, what the review says about them, and its own instructions, and reports findings with a severity. A slim bar shows their progress; **Implementation checked by …** under the overview then lists each reviewer with its verdict.
+The agent that writes the review explains the changes and reports what it notices against the review rules on the way. Once the review is shown, the code is checked again in **passes**, each for one kind of problem, while you already read. Findings appear as each pass finishes, marked with the pass they came from, and each pass gets a line under the overview. The line starts with a green check mark when the pass reported nothing, or with the number of its findings on the color of the worst one: yellow, orange for medium and red for critical. Click the line for the verdict of the pass, its time and its cost. The reviewers of a deep check are listed the same way.
 
-Without any setup, one **General** reviewer checks all changed files for correctness (logic, lifetimes, concurrency, error paths, callers that were not updated) and against the review rules. `.explainyourself/reviewers.json` in a repository assigns folders to specialized reviewers and says how much each folder matters. **Reviewers** in the panel, or **ExplainYourself: Edit Reviewers**, opens it, with an example the first time.
+One agent runs all passes, one after another in one session. Which agent, depends on who wrote the review:
+
+- **A fork of the coding session wrote it.** That session explains the code best, since it knows why the code is the way it is. But it would be checking its own work, and it carries the whole coding session along with every turn. So a new agent is started for the passes (the agent and model for new reviews, `explainYourself.newAgent`). It reads the review, the diff and the review rules before its first pass.
+- **A new agent wrote it** (**New agent** in the session question). It wrote none of the code and has just read it, so it runs the passes itself, as further turns of its session.
+
+Five passes are built in, and run in this order:
+
+- **Correctness**: code that is wrong and will misbehave. The agent goes through the changed code function by function: the edge cases, the callers and overrides of what changed, each failure path to its end, the lock or rule behind each piece of shared state, and what relied on removed code.
+- **Architecture and API design**: leaky APIs, classes that do several jobs, dependencies that point the wrong way, features shaped around one caller or bolted on, names and operations that do not pair.
+- **Performance**: changes that make code slower or heavier where it runs often: complexity, allocations and copies, blocking work and I/O in loops, wasted work, unbounded growth.
+- **Documentation**: documentation and comments that are wrong, missing, noise or hard to read, and documentation that describes the implementation instead of the contract.
+- **Code style**: the conventions of the code base: what the project's instructions for coding agents state, and naming, layout and idioms as the surrounding code has them. The built-in text is general; a pass of your own that spells out your conventions finds much more.
+
+A pass works from what the agent has read, and opens more code only where a judgment depends on it: the more calls a pass makes, the more it costs. In a file of high scrutiny it follows the changed code to its callers; in a file of low scrutiny it reports only critical findings (see [areas and scrutiny](#deep-check-reviewer-agents)).
+
+- **Update review** runs no passes of its own. The one update turn, in the session of the review, checks the edited code the way the passes did, and replaces their findings in the sections the edits touch.
+- **Run passes** under that list runs the enabled passes again over the whole change set, in place of what they found before: for when you changed their instructions or added one. After a review by a fork of the coding session, it starts a new agent again: the last one does not know what changed since.
+- `explainYourself.passes` (**Passes** under **▾**) says whether the passes run as turns of their own. Off, the review checks for the same kinds of problems while it is written, in the one turn it has: cheaper, and less thorough.
+- A review written by `/explain-yourself` in your own session works the same way: it checks for the kinds of problems of the enabled passes itself. **Run passes** starts a new agent for separate passes, which reads the review and the diff first.
+- The first pass costs the most. A new agent reads the review and the diff for it. The review's own session has read them, but a pass changes what the session returns, so it reads its context again at full price once. The passes after the first are cheap.
+
+Each pass can be turned off and reworded, and a repository can add passes of its own, in the [review setup](#review-setup).
+
+## Deep check: reviewer agents
+
+The deep check is the thorough and expensive way to check the implementation: one new agent per area of the code, each with the instructions of that area's **reviewer**. Every agent reads its files from scratch, which makes it a second pair of eyes that is not anchored on the review, and several times the cost of the review itself. It runs when you start it: **Run deep check** under the list of passes, or **ExplainYourself: Run the Deep Check**. `explainYourself.reviewers` (**Deep check** under **▾**) can make it follow every new review, or every review and update.
+
+`.explainyourself/reviewers.json` in a repository names the reviewers and assigns folders to them, and says how much each folder matters. The [review setup](#review-setup) edits it; this is what it holds:
 
 ```json
 {
@@ -113,17 +143,30 @@ Without any setup, one **General** reviewer checks all changed files for correct
 }
 ```
 
-- **`reviewers`**: an id with a display `name` and its `instructions`, a Markdown file relative to the `.explainyourself` folder: what the area is, where its main types live, the rules every change has to keep, what typically goes wrong, and what to check. An agent definition such as `../.claude/agents/rendering-expert.md` works too; its front matter is left out. A short `prompt` string can stand in for the file. Defining `general` adds instructions to the general reviewer.
+- **`reviewers`**: an id with a display `name` and its `instructions`, a Markdown file relative to the `.explainyourself` folder: what the area is, where its main types live, the rules every change has to keep, what typically goes wrong, and what to check. An agent definition such as `../.claude/agents/rendering-expert.md` works too; its front matter is left out. A short `prompt` string can stand in for the file. Defining `general` adds instructions to the general reviewer, which takes the files no other reviewer has.
 - **`areas`**: `paths` are relative to the repository, with forward slashes. A path matches that file or folder and everything below it; `*` matches inside one path segment, `**` across segments. `scrutiny` is `low`, `medium` (the default) or `high`. `reviewer` is a reviewer id, or `none` for code no reviewer agent should read, such as generated code. An area can set only one of the two.
 - Order matters, as in a `.gitignore` or `CODEOWNERS` file: for each file, the scrutiny and the reviewer each come from the last area that matches the file and sets it. List a folder before its sub-folders, and file name patterns such as `**/CMakeLists.txt` last. Files without a reviewer go to the general one.
-- **Scrutiny** decides how deep a reviewer looks. `high`: it reads every changed function and its callers, follows each changed path to its end, and asks you to read what it could not verify. `medium`: every changed function. `low`: it skims and reports only critical findings. The review agent sees the scrutiny too, and the panel shows it next to the file of a section.
-- Each reviewer is launched once per review, with all of its files, in the agent and with the model of the review.
+- **Scrutiny** decides how deep the passes and the reviewers look. `high`: every changed function and its callers, each changed path followed to its end, and a request to read what could not be verified. `medium`: every changed function. `low`: only critical findings. The review agent sees the scrutiny too.
+- **The review and its passes use the reviewers as well**, without running them: they are pointed at the instructions of each area that has changed files, as notes on what matters there.
 
 A submodule can have its own `.explainyourself/reviewers.json`, with paths relative to the submodule; it applies when the submodule is part of the review, and when it is opened on its own. A submodule's own areas come after those of the repository that contains it, as with nested `.gitignore` files: the submodule decides about its files, and the root's areas apply to what it says nothing about. A repository without a config uses `~/.explainyourself/reviewers.json` when that exists.
 
-**Update review** runs the reviewers again for the files that changed since the review: each continues its own session, checks whether its earlier findings in those files still hold, and looks at the edits. Their findings there are replaced; a finding you fixed disappears. **Run again** under **Implementation checked by …** runs every reviewer from scratch over the whole change set, for when you changed their instructions.
+Each reviewer is launched once per deep check, with all of its files, in the agent and with the model of the review, a few at a time. With the deep check set to follow updates, **Update review** continues each reviewer's session for the files that changed: it checks whether its earlier findings there still hold, and looks at the edits.
 
-`explainYourself.reviewers` (**Reviewers** under **▾**) says when they run: after reviews and updates, after new reviews only, or never. Each reviewer is one more agent run, so a review with three reviewers costs noticeably more than one without. Reviews written from inside a Claude session with `/explain-yourself` get no reviewer pass; **Run again** adds one.
+## Review setup
+
+**Setup** in the panel, or **ExplainYourself: Review Setup**, opens a screen where everything that steers a review is edited. What you save goes to the `.explainyourself` folder of the repository, so that it can be committed and shared; each page names its file and can open it in an editor.
+
+| Page | What it edits | Stored in |
+| --- | --- | --- |
+| **Review rules** | The [rules](#review-rules) the review checks the changes against: correctness, and what applies to all code. | `review-rules.md` |
+| **Passes** | The instructions of each pass, and whether it runs: the place for rules about one kind of problem. **+ Add pass** adds one of your own, such as a security pass. | `passes/<id>.md`, and `passes` in `reviewers.json` |
+| **Deep check** | The reviewers with their instructions, and the areas with their scrutiny. With submodules under review, each repository has its own. | `reviewers/<id>.md` and `reviewers.json` |
+
+- A page that shows built-in text stores nothing until you change it, and **Use built-in text** removes your version again, so that the built-in text follows later versions of the extension.
+- The rules and the passes of a review come from the repository that is open. A submodule's own apply when it is opened on its own.
+- The two switches on the overview page, whether passes run and when the deep check runs, are your own settings and apply to all repositories.
+- The rest of the prompt (who the review is written for, what categories and sections hold, the reading order, how findings are written) is not a project's to edit. It is in the `prompts` folder of the extension, one Markdown file per part; **Show last prompt** shows the whole prompt as it was sent.
 
 ## Committing
 
@@ -192,7 +235,9 @@ Picking a changelist removes the data of changelists that are no longer pending,
 
 ## Where the context comes from
 
-The review is written for a reviewer who has never seen the code. The agent gets the most context from the session that wrote the code. **Generate review** searches recent Claude Code transcripts (`~/.claude/projects`, or the projects of the repository's profile, see below) and Codex transcripts (see [Codex](#codex)) for the sessions that wrote the uncommitted code, and asks which one to fork (`claude -p --resume <id> --fork-session`), so the reviewer agent inherits the whole conversation. The original session is not modified. A session ranks by how many of the added lines it wrote, not by how often it touched the files, so a session whose edits are long committed ranks last. Edits of the session's subagents count too, and so do lines it wrote outside the repository, such as a draft copied in later or a script that generates the code. The list ends with **New agent**: it starts without a session, receives the matching transcripts, and greps them for intent and requirements. Turn off `explainYourself.askForSession` to skip the question: the best match is forked when it wrote any of the lines, otherwise a new agent starts.
+The review is written for a reviewer who has never seen the code. The agent gets the most context from the session that wrote the code. **Generate review** searches recent Claude Code transcripts (`~/.claude/projects`, or the projects of the repository's profile, see below) and Codex transcripts (see [Codex](#codex)) for the sessions that wrote the uncommitted code, and asks which one to fork (`claude -p --resume <id> --fork-session`), so the reviewer agent inherits the whole conversation. The original session is not modified. A session ranks by how many of the added lines it wrote, not by how often it touched the files, so a session whose edits are long committed ranks last. Edits of the session's subagents count too, and so do lines it wrote outside the repository, such as a draft copied in later, a script that generates the code, or an edit made by a shell command, where the code is a line or a string literal of the command. The list ends with **New agent**: it starts without a session, receives the matching transcripts, and greps them for intent and requirements. Turn off `explainYourself.askForSession` to skip the question: the best match is forked when it wrote any of the lines, otherwise a new agent starts.
+
+The search reads every transcript of the last `explainYourself.sessionSearchDays` days, which takes seconds per gigabyte. So it keeps what it read from each transcript in `~/.explainyourself/cache/sessions`: where the session ran, its title, the files it edited and hashes of the lines it wrote, not the code. A later search reads only the transcripts that changed since, and the extension reads ahead when the Review panel first shows, so **Generate review** asks its question at once. Entries unused for 30 days are removed; the folder can be deleted at any time.
 
 Sections are kept short enough to read without scrolling: the agent is asked for at most 50 lines per section, counting removed lines shown between them. It splits a long function into parts, and gives changes that are far apart sections of their own instead of one section stretched over the unchanged code between them. Sections of removed code only, and code that cannot be split, such as one long table, may be longer.
 
@@ -225,7 +270,8 @@ Review sessions show up in Codex's session list, like Claude Code review session
 | `explainYourself.model` | `claude-sonnet-5-5` | Claude model for reviews that run in Claude Code, e.g. `opus`. Empty: the Claude Code default. Also under **▾** next to the Generate button. |
 | `explainYourself.codexModel` | (Codex config) | Codex model for reviews that run in Codex, e.g. `gpt-6.3-astra`. |
 | `explainYourself.newAgent` | `claude` | Agent for reviews that continue no session: `claude` or `codex`. |
-| `explainYourself.reviewers` | `always` | When reviewer agents check the implementation: `always` (after reviews and updates), `newReviews` or `off`. See [Reviewer agents](#reviewer-agents). |
+| `explainYourself.passes` | on | After a new review, check the code again in [passes](#passes). Off: the review checks for the same in its one turn. |
+| `explainYourself.reviewers` | `off` | When the [deep check](#deep-check-reviewer-agents) runs by itself: `off` (only when you start it), `newReviews` or `always` (after reviews and updates). |
 | `explainYourself.spotCheckPercent` | 8 | Percentage of the changed implementation lines that the sections of high importance include as a random sample. |
 | `explainYourself.claudePath` | (auto) | Path to `claude`. |
 | `explainYourself.codexPath` | (auto) | Path to `codex`. Empty: the newest of `codex` on PATH and the Codex app's. |
@@ -251,10 +297,10 @@ npm test                   # unit tests against temporary git repositories
 npm run test:integration   # runs the extension in a separate VS Code instance with a throwaway profile
 node scripts/e2e-generate.js sonnet   # real review generation on a scratch repository (uses your Claude account)
 node scripts/e2e-long.js gpt-6-luna  # the same with a Codex model, in Codex (CODEX_PATH picks the CLI)
-node scripts/e2e-reviewers.js sonnet  # a review with reviewer agents, an update, and a commit with a suggested message
+node scripts/e2e-reviewers.js sonnet  # a review with its passes ("deep" as second argument: with reviewer agents), an update, and a commit with a suggested message
 ```
 
-`src/core` has no VS Code dependency: git access, diff parsing, staging, the session finder, the prompt, and the agent runner. `src/ui` holds the VS Code integration.
+`src/core` has no VS Code dependency: git access, diff parsing, staging, the session finder, the prompt, and the agent runner. `src/ui` holds the VS Code integration. `prompts` holds the prose of the prompts as Markdown: the parts of the review prompt, the built-in review rules (`rules.md`) and the built-in passes (`passes/`).
 
 ## Publishing
 

@@ -78,7 +78,8 @@ export async function planUpdate(repo: Workspace, previous: Review, files: Updat
 
 		const fp = previous.fingerprints[f.path];
 		const snapshot = f.reason === 'modified' && !f.headMoved && fp && fp !== DELETED ? await loadSnapshot(repo.gitDir, fp) : null;
-		const current = await readText(repo.absPath(f.path));
+		// The version the change set was built from: its diffs, and the line numbers the agent gives, refer to it.
+		const current = changes.reviewed.contents.get(f.path)?.toString('utf8') ?? (await readText(repo.absPath(f.path)));
 		const map = snapshot !== null && current !== null ? LineMap.build(snapshot, current) : null;
 		if (!map || snapshot === null || current === null) {
 			const whole =

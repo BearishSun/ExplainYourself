@@ -339,7 +339,7 @@ test('reviewer findings go to the section that holds their line, and a second pa
 	assert.strictEqual(r.source.costUsd, 0.5);
 	assert.deepStrictEqual(r.reviewers, [
 		// One in a.cpp now, and the three it reported in the other files before.
-		{ id: 'gpu', name: 'GPU', files: ['a.cpp'], agent: 'claude', sessionId: 's2', summary: 'Fixed.', findings: 4 },
+		{ id: 'gpu', name: 'GPU', files: ['a.cpp'], agent: 'claude', sessionId: 's2', summary: 'Fixed.', findings: 4, level: 'critical' },
 		{ id: 'general', name: 'General', files: ['c.cpp'], agent: 'claude', error: 'boom' }
 	]);
 });

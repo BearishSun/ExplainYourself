@@ -230,8 +230,19 @@ details.category.done .cat-title { color: var(--vscode-descriptionForeground); t
 .why-sample { color: var(--vscode-descriptionForeground); }
 
 .reviewers { margin: 6px 0 2px; }
-.reviewers > summary { cursor: pointer; }
-.reviewer { margin: 4px 0 6px 14px; }
+/* One line per pass or reviewer. The badge is fixed width, so the names line up. */
+.check > summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 7px; padding: 2px 0; }
+.check > summary::-webkit-details-marker { display: none; }
+.check > summary::after { content: '▸'; opacity: 0.55; font-size: 0.9em; }
+.check[open] > summary::after { content: '▾'; }
+.check-name { font-weight: 600; }
+.check-badge { flex: none; min-width: 1.9em; padding: 0 4px; box-sizing: border-box; border-radius: 3px; text-align: center; font-weight: 700; line-height: 1.5; color: #1b1b1b; background: var(--sev-medium); }
+.check-badge.ok { background: var(--sev-low); }
+.check-badge.minor { background: var(--sev-read); }
+.check-badge.critical { background: var(--sev-critical); color: #fff; }
+.check-badge.failed { background: transparent; color: var(--vscode-errorForeground); border: 1px solid currentColor; line-height: calc(1.5em - 2px); }
+.check-body { margin: 2px 0 8px calc(1.9em + 7px); }
+.reviewers > .muted { margin-top: 4px; }
 .nearby { cursor: help; }
 /* Headings of the two groups of sections inside a category: a full-width bar, the one of high importance in the accent color. */
 .region-head { display: flex; align-items: center; gap: 8px; margin: 14px 0 6px; padding: 5px 10px; border-radius: 3px; border-left: 4px solid var(--vscode-descriptionForeground); background: rgba(128, 128, 128, 0.14); font-size: 1.05em; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--vscode-foreground); cursor: default; }

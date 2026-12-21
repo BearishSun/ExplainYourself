@@ -27,7 +27,7 @@ for (let c = 0, i = 0; i < total; c++) {
 			concerns:
 				i % 4 === 1
 					? [
-							...(i % 8 === 1 ? [{ tag: 'Race', level: 'critical', source: 'GPU backends', text: `\`Submit${i}()\` reads \`mPending\` without the lock that \`Flush()\` takes.` }] : []),
+							...(i % 8 === 1 ? [{ tag: 'Race', level: 'critical', source: 'Code style pass', text: `\`Submit${i}()\` reads \`mPending\` without the lock that \`Flush()\` takes.` }] : []),
 							...(i % 16 === 5 ? [{ tag: 'Read', level: 'read', text: 'Lock-free free list; the ABA handling could not be verified.' }] : []),
 							{ tag: 'Duplication', level: i % 3 === 0 ? 'medium' : 'low', text: `\`Parse${i}()\` repeats the loop of \`ParseHeader()\`; call it instead.` },
 							{ tag: 'Docs', level: 'low', text: 'The comment still describes the old retry count.' }
@@ -75,7 +75,8 @@ const state = {
 	account: { installed: true, loggedIn: true, email: 'user@example.com' },
 	codex: { installed: false },
 	model: 'claude-sonnet-5-5',
-	reviewerMode: 'always',
+	reviewerMode: 'off',
+	passesOn: true,
 	canCommit: true,
 	focus: { percent: 8 },
 	generation: process.env.PREVIEW_FOLLOW_UP ? { running: true, followUp: true, error: null, log: [{ kind: 'status', message: 'Validating review…' }, { kind: 'status', message: '4 change(s) in 2 file(s) have no section; asking the review session to cover them…' }, { kind: 'tool', message: 'Read coverage.md' }] } : null,
@@ -85,9 +86,16 @@ const state = {
 		source: { kind: 'session', model: 'claude-sonnet-5-5', costUsd: 1.234 },
 		title: 'Transient heap pools and GPU memory aliasing',
 		overview: 'Adds transient heap pools.',
+		passes: [
+			{ name: 'Correctness', findings: 0, level: '', summary: 'I found no correctness bugs in this change set.', error: '', costUsd: 1.74, minutes: 1.6 },
+			{ name: 'Architecture and API design', findings: 2, level: 'medium', summary: '`HeapPool` reaches into `D3D12Device`; the rest of the API holds up.', error: '', costUsd: 0.84, minutes: 2.3 },
+			{ name: 'Performance', findings: 1, level: 'critical', summary: '`FindFreeBlock()` is quadratic over a frame.', error: '', costUsd: 0.41, minutes: 1.1 },
+			{ name: 'Documentation', findings: 10, level: 'low', summary: 'Several comments still describe the old retry count.', error: '', costUsd: 0.37, minutes: 0.9 },
+			{ name: 'Code style', findings: 0, level: '', summary: '', error: 'The agent returned no output.', costUsd: 0, minutes: 0 }
+		],
 		reviewers: [
-			{ name: 'GPU backends', files: 12, findings: 5, summary: 'The pool logic is sound; one race in `Submit()`.', error: '' },
-			{ name: 'General', files: 28, findings: 9, summary: 'Mostly mechanical changes.', error: '' }
+			{ name: 'GPU backends', files: 12, findings: 5, level: 'critical', summary: 'The pool logic is sound; one race in `Submit()`.', error: '' },
+			{ name: 'General', files: 28, findings: 9, level: 'read', summary: 'Mostly mechanical changes.', error: '' }
 		],
 		staged: categories.reduce((n, c) => n + c.staged, 0),
 		total,

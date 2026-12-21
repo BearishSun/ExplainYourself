@@ -214,6 +214,21 @@ export async function run(): Promise<void> {
 		);
 		check(reviewButtons.includes('Commit…') && stageButtons(reviewButtons) === 5, `the panel lists every section and offers the commit (${JSON.stringify(reviewButtons)})`);
 
+		// The setup screen opens as an editor tab, on the page asked for, and reads the repository's config.
+		const setupTab = () => vscode.window.tabGroups.all.flatMap((g) => g.tabs).find((t) => t.label === 'Review setup');
+		await vscode.commands.executeCommand('explainYourself.editReviewRules');
+		check(!!(await waitFor(setupTab, 'setup tab', 5000).catch(() => undefined)), 'the review setup opens in a tab');
+		const setupMessages = await waitFor(() => (api.setupPanel.posted.length > 0 ? api.setupPanel.posted : undefined), 'setup state', 5000).catch(() => api.setupPanel.posted);
+		const setupState = setupMessages[setupMessages.length - 1];
+		check(
+			setupState?.select === 'rules' && setupState.state.passes.length === 5 && setupState.state.repos.length === 1,
+			`the setup shows the rules, the passes and the reviewers (${JSON.stringify(setupState && { select: setupState.select, passes: setupState.state.passes.length })})`
+		);
+		const tab = setupTab();
+		if (tab) {
+			await vscode.window.tabGroups.close(tab);
+		}
+
 		// Stage all for changes no section covers stages exactly those lines, as one undo step.
 		const cachedLines = () => git('diff', '--cached', '--', 'a.txt').split('\n').filter((l) => /^[+-](?![+-])/.test(l)).length;
 		const indexBefore = git('cat-file', 'blob', ':a.txt');

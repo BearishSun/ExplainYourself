@@ -1,7 +1,7 @@
 import { promises as fs } from 'fs';
 import * as path from 'path';
 import { FileDiff, LineRange, parseDiff } from './diff';
-import { reviewDir } from './review';
+import { DELETED, fingerprint, reviewDir } from './review';
 import { addedLineKey } from './sessions';
 import { P4ChangeInfo } from './vcs';
 import { prefixDiff, Workspace, WorkspacePart } from './workspace';
@@ -15,8 +15,21 @@ export interface ChangedFile {
 	removed: number;
 }
 
+/** The working tree version of each file of a change set, read when the change set was built. */
+export interface ReviewedFiles {
+	/** Fingerprint of each file; DELETED for one that does not exist. */
+	fingerprints: Record<string, string>;
+	/** Content of each file that is not binary. */
+	contents: Map<string, Buffer>;
+}
+
 export interface ChangeSet {
 	files: ChangedFile[];
+	/**
+	 * The files as the diffs saw them. The line numbers of a review refer to these versions, so a review records
+	 * them, not the files on disk when it is saved: the files may be edited while the agent writes.
+	 */
+	reviewed: ReviewedFiles;
 	/** Path of the annotated diff written for the agent. */
 	annotatedPath: string;
 	/** HEAD -> working tree diffs with zero context, used for coverage checks. */
@@ -196,6 +209,19 @@ export async function buildChangeSet(ws: Workspace): Promise<ChangeSet> {
 		});
 	}
 
+	const reviewed: ReviewedFiles = { fingerprints: {}, contents: new Map() };
+	for (const f of files) {
+		try {
+			const content = await fs.readFile(path.join(ws.root, f.path));
+			reviewed.fingerprints[f.path] = fingerprint(content);
+			if (f.status !== 'binary') {
+				reviewed.contents.set(f.path, content);
+			}
+		} catch {
+			reviewed.fingerprints[f.path] = DELETED;
+		}
+	}
+
 	const p4 = ws.p4Info;
 	for (const file of p4?.binaryFiles ?? []) {
 		sections.push(`=== FILE: ${file} (binary file in the changelist; content not shown)\n`);
@@ -221,5 +247,5 @@ export async function buildChangeSet(ws: Workspace): Promise<ChangeSet> {
 				]
 	).join('\n');
 	await fs.writeFile(annotatedPath, `${legend}\n${sections.join('\n')}`, 'utf8');
-	return { files, annotatedPath, diffs, contextDiffs: new Map(contextDiffs.flat().map((d) => [d.path, d])), submodules: ws.selectedSubmodules, p4 };
+	return { files, reviewed, annotatedPath, diffs, contextDiffs: new Map(contextDiffs.flat().map((d) => [d.path, d])), submodules: ws.selectedSubmodules, p4 };
 }

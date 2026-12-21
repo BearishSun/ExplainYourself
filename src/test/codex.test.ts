@@ -170,7 +170,25 @@ test('findSessions finds Codex sessions by the lines their file changes added, a
 		// Codex's approval reviewer.
 		5: [meta(id(5), { subagent: { other: 'guardian' } }), change(file, { type: 'update', unified_diff: diff })],
 		// Worked on another file only.
-		6: [meta(id(6)), user('Other work'), change(path.join(root, 'other.cpp'), { type: 'update', unified_diff: '@@\n+int x = 0;\n' })]
+		6: [meta(id(6)), user('Other work'), change(path.join(root, 'other.cpp'), { type: 'update', unified_diff: '@@\n+int x = 0;\n' })],
+		// A newer CLI records a command as the arguments of its process. This session edits through scripts:
+		// one line as a line of a here-string, two more as string literals of a replacement, with escapes.
+		7: [
+			meta(id(7)),
+			user('Scripted edits'),
+			line('event_msg', {
+				type: 'item_completed',
+				item: {
+					type: 'CommandExecution',
+					command: ['pwsh.exe', '-Command', "$code = @'\n\tmHandle = OpenStreamHandle(name);\n'@\npython edit.py\np4 edit -c 123 //depot/stream.cpp"],
+					status: 'completed'
+				}
+			}),
+			line('event_msg', {
+				type: 'item_completed',
+				item: { type: 'CommandExecution', command: ['python', '-c', String.raw`change(f, 'int Open()', 'void Stream::Open(const char* name)'); before(f, "x", "\tmOpen = true;\n}")`], status: 'completed' }
+			})
+		]
 	};
 	for (const [n, lines] of Object.entries(rollouts)) {
 		fs.writeFileSync(path.join(day, `rollout-2026-12-14T11-13-0${n}-${id(Number(n))}.jsonl`), lines.join('\n') + '\n');
@@ -183,6 +201,8 @@ test('findSessions finds Codex sessions by the lines their file changes added, a
 		[
 			// Three of the lines are long enough to tell where they came from.
 			['codex', id(1), 'Add Windows unbuffered file reads', 3, true, root],
+			// The short line in a string literal does not tell where it came from.
+			['codex', id(7), 'Scripted edits', 2, true, root],
 			['codex', id(2), 'Draft it', 1, false, root],
 			['codex', id(3), 'Old CLI', 1, false, root]
 		]
