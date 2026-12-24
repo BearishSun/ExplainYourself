@@ -188,7 +188,7 @@ export class CommitPanel implements vscode.Disposable {
 		this.suggestion = { text: this.suggestion.text, running: true, status: 'Starting the agent…' };
 		this.post();
 		try {
-			if (this.state.generation && !this.state.generation.done) {
+			if (this.state.externalRun || (this.state.generation && !this.state.generation.done)) {
 				throw new Error('The review is still being written; its session writes the message once it is done. Try again then, or type the message.');
 			}
 			await this.account.refresh();
@@ -201,7 +201,7 @@ export class CommitPanel implements vscode.Disposable {
 				models: agentModels(),
 				newAgent: newAgent(),
 				repoRoot: repo.root,
-				session: source?.reviewSessionId && source.reviewCwd && existsSync(source.reviewCwd) ? { id: source.reviewSessionId, cwd: source.reviewCwd, agent: source.agent ?? 'claude' } : undefined,
+				session: source?.reviewSessionId && source.reviewCwd && existsSync(source.reviewCwd) ? { id: source.reviewSessionId, cwd: source.reviewCwd, agent: source.agent ?? 'claude', isNew: source.kind === 'fresh' } : undefined,
 				agent: repo.agent,
 				onStart: (run) => (this.run = run),
 				onProgress: (p) => {

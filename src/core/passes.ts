@@ -3,7 +3,7 @@ import { builtinText } from './builtin';
 import * as path from 'path';
 import { ChangeSet } from './changes';
 import { ReviewGuidance } from './guidance';
-import { findingRules, sourceNote } from './prompt';
+import { findingRules, messageNote, sourceNote } from './prompt';
 import { reviewersFile, userReviewersFile } from './reviewers';
 import { Review } from './review';
 
@@ -19,7 +19,7 @@ import { vcsTerms } from './vcs';
 export interface PassDef {
 	id: string;
 	name: string;
-	/** One line on what the pass looks for, for the setup screen. */
+	/** One line on what the pass looks for, for the settings screen. */
 	description: string;
 	/** What to look for and how to report it, in Markdown. */
 	instructions: string;
@@ -74,7 +74,7 @@ export const BUILTIN_PASSES: readonly BuiltinPass[] = [
 	}
 ];
 
-/** Instructions a new pass starts with in the setup screen. */
+/** Instructions a new pass starts with in the settings screen. */
 export const PASS_TEMPLATE = `What this pass looks for, and in which code.
 
 - **Kind of problem**: what to check, and what a violation looks like.
@@ -263,7 +263,7 @@ ${findingRules()}
 - file and line: where the problem is, in the ${terms.new} version; take the line from the "new" column of the annotated diff or from the file. For removed code, the line after which it was removed. section: only for a problem outside the changed code, such as a caller in another file that the change breaks; give the id of the section whose change causes it.
 - summary: one or two sentences on what this pass found.
 
-## Rules
+${mode.kind === 'fresh' ? messageNote(guidance) : ''}## Rules
 - Do not modify any files.
 - Stay with this pass: leave other kinds of problems to the other passes.
 

@@ -1,11 +1,11 @@
 import { existsSync, promises as fs } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { AgentKind, AgentModels, AgentPaths, AgentProgress, AgentRun, isMissingSession, runAgent } from './agent';
+import { AgentKind, AgentModels, AgentPaths, AgentProgress, AgentRun, effortOf, isMissingSession, runAgent } from './agent';
 import { ChangeSet } from './changes';
 import { isApiSection } from './focus';
 import { ReviewGuidance } from './guidance';
-import { findingRules, sourceNote } from './prompt';
+import { findingRules, messageNote, sourceNote } from './prompt';
 import { bySeverity, Concern, concerns, findingsOf, maxLevel, Review, ReviewCategory, ReviewerRun, ReviewSection } from './review';
 import { REVIEW_PROMPT_START } from './sessions';
 import { vcsTerms } from './vcs';
@@ -447,7 +447,7 @@ ${categoryDigest(review, task)}
 ${files}
 ${area}
 
-## What to look for
+${messageNote(guidance)}## What to look for
 Correctness comes first. The review already checked the changes against the rules below while it explained them. Report what it missed in your files.
 
 ${guidance.rules}${instructions}
@@ -579,6 +579,7 @@ export async function runReviewers(repo: Workspace, changes: ChangeSet, review: 
 				repoRoot: repo.root,
 				prompt: buildReviewerPrompt(repo.root, changes, review, task, guidance, mode),
 				model: options.models[options.agent],
+				effort: effortOf(options.models, options.agent, true),
 				resumeSessionId: resume ? before!.sessionId : undefined,
 				schema: REVIEWER_SCHEMA,
 				...repo.agent,

@@ -6,8 +6,11 @@
 	const saved = vscode.getState() ?? {};
 	/** @type {any} */
 	let state = null;
-	/** The page shown: "overview", "rules", "pass:<id>", "areas:<repo>" or "reviewer:<repo>|<id>". "+" as id: a new one. */
-	let selected = saved.selected ?? 'overview';
+	const AGENTS = { claude: 'Claude Code', codex: 'Codex' };
+	/** Value of the model choice that asks for an id. */
+	const OTHER = 'other:';
+	/** The page shown: "general", "display", "rules", "pass:<id>", "areas:<repo>" or "reviewer:<repo>|<id>". "+" as id: a new one. */
+	let selected = saved.selected ?? 'general';
 	/** The repository whose deep check is shown: "" for the root, else the path of a submodule with a trailing slash. */
 	let repoPrefix = saved.repo ?? '';
 	/** Edits that are not saved yet, by page. They survive re-renders and a hidden tab. @type {Record<string, any>} */
@@ -29,8 +32,12 @@
 	/** What the selected page edits, as stored. Null when it no longer exists. */
 	function current() {
 		const [kind, rest = ''] = selected.split(/:(.*)/s);
-		if (kind === 'overview') {
+		if (kind === 'general' || kind === 'display') {
 			return { kind };
+		}
+		// The other pages belong to the open repository.
+		if (state.root === null) {
+			return null;
 		}
 		if (kind === 'rules') {
 			return { kind, item: state.rules };
@@ -60,14 +67,18 @@
 	}
 
 	function renderNav() {
+		const personal = `<div class="nav-group">Settings</div>${navItem('general', 'General')}${navItem('display', 'Display and behavior')}`;
+		if (state.root === null) {
+			return personal;
+		}
 		const r = repo();
 		const own = (item) => (item.origin === 'repository' ? '<span class="own" title="This repository has its own text">✎</span>' : item.origin === 'user' ? '<span class="own" title="From your own file, for all repositories">✎</span>' : '');
 		const repoSelect =
 			state.repos.length > 1
 				? `<select data-repo title="Each repository has its own reviewers and areas">${state.repos.map((x) => `<option value="${esc(x.prefix)}" ${x.prefix === r.prefix ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select>`
 				: '';
-		return `${navItem('overview', 'Overview')}
-			<div class="nav-group">Review</div>
+		return `${personal}
+			<div class="nav-group" title="What is edited below is stored in the .explainyourself folder of this repository">Review in ${esc(state.root)}</div>
 			${navItem('rules', 'Review rules', own(state.rules))}
 			<div class="nav-group">Passes</div>
 			${state.passes
@@ -101,28 +112,88 @@
 
 	const textarea = (text) => `<textarea id="text" spellcheck="false">${esc(text)}</textarea>`;
 
-	function overview() {
+	const option = (id, name, value) => `<option value="${esc(id)}" ${id === value ? 'selected' : ''}>${esc(name)}</option>`;
+
+	/** The models of an agent, its default, and the chosen one when the list lacks it. */
+	function modelSelect(key, agent, value) {
+		const models = state.agents.models[agent];
+		const known = !value || models.some((m) => m.id === value);
+		return `<select data-setting="${key}" data-agent="${agent}" aria-label="${AGENTS[agent]} model">
+			${option('', `${AGENTS[agent]} default`, value)}
+			${models.map((m) => option(m.id, m.name, value)).join('')}
+			${known ? '' : option(value, value, value)}
+			<option value="${OTHER}">Other…</option></select>`;
+	}
+
+	/** The effort levels of an agent's chosen model; those of its first model when the choice is left to the agent. */
+	function effortSelect(key, agent, value, inherit) {
+		const models = state.agents.models[agent];
+		const model = models.find((m) => m.id === state.settings[agent === 'codex' ? 'codexModel' : 'model']) ?? models[0];
+		const efforts = model?.efforts ?? [];
+		return `<select data-setting="${key}" aria-label="Effort">
+			${option('', inherit, value)}
+			${efforts.map((e) => option(e, e, value)).join('')}
+			${!value || efforts.includes(value) ? '' : option(value, `${value} (not a level of this model)`, value)}</select>`;
+	}
+
+	function agentsTable() {
+		const s = state.settings;
+		const { installed } = state.agents;
+		const missing = (agent) => (installed[agent] ? '' : ' <span class="muted small">not installed</span>');
+		return `<table class="agents"><thead><tr><th></th><th>Model</th><th>Effort</th></tr></thead><tbody>
+			<tr><th>Claude Code${missing('claude')}</th><td>${modelSelect('model', 'claude', s.model)}</td><td>${effortSelect('effort', 'claude', s.effort, 'Claude Code default')}</td></tr>
+			<tr><th>Codex${missing('codex')}</th><td>${modelSelect('codexModel', 'codex', s.codexModel)}</td><td>${effortSelect('codexEffort', 'codex', s.codexEffort, 'Codex default')}</td></tr>
+			<tr><th>New agents</th><td><select data-setting="newAgent" aria-label="Agent for new agents">${option('claude', 'Claude Code', s.newAgent)}${option('codex', 'Codex', s.newAgent)}</select></td>
+				<td>${effortSelect('newAgentEffort', s.newAgent, s.newAgentEffort, `Same as ${AGENTS[s.newAgent]}`)}</td></tr>
+		</tbody></table>
+		<p class="muted small">A fork of a coding session runs in the agent of that session, with that agent's model. New agents start without a session: they write a review when you pick no session, and run separate passes and the deep check.</p>`;
+	}
+
+	/** The user's own settings: agents, and when the checks run. */
+	function general() {
 		const s = state.settings;
 		const mode = [['off', 'Only when I start it'], ['newReviews', 'After each new review'], ['always', 'After each new review and each update']];
-		return `<h2>Review setup <span class="muted">${esc(state.root)}</span></h2>
-			<p>A review is written in steps. Each can be set up here, and everything you save goes to the <code>.explainyourself</code> folder of the repository, so that it can be committed and shared.</p>
-			<ol class="steps">
-				<li><b>The review.</b> One agent explains the changes and reports what it notices against the <a data-select="rules">review rules</a>. A fork of the session that wrote the code does this best.</li>
-				<li><b>Passes.</b> The code is then checked again, one kind of problem per pass, all by one agent: a new one after a review by a fork of the coding session, which would be checking its own work, and the review's own agent when a new agent wrote the review. Rules for one kind of problem belong in its pass.
-					<div class="setting"><label><input type="checkbox" data-setting="passes" ${s.passes ? 'checked' : ''} title="Off: the review checks for the same kinds of problems while it is written, in one turn. Cheaper and less thorough."> Run the enabled passes as separate turns after each new review</label></div>
-					<div class="setting">${state.passes.map((p) => `<span class="chip ${p.enabled ? '' : 'off'}">${esc(p.title)}${p.enabled ? '' : ' (off)'}</span>`).join(' ')}</div>
-				</li>
-				<li><b>Deep check.</b> One new agent per area of the code reads its files from scratch, with the instructions of that area's reviewer. Thorough and independent, but several times the cost of the review itself.
-					<div class="setting"><label>Run it <select data-setting="reviewers">${mode.map(([id, name]) => `<option value="${id}" ${s.reviewers === id ? 'selected' : ''}>${name}</option>`).join('')}</select></label></div>
-				</li>
-			</ol>
-			<div class="actions">
+		return `<h2>General</h2>
+			<p class="muted small">Your own settings, for all repositories. They apply from the next run.</p>
+			<h3>Agents</h3>
+			${agentsTable()}
+			<h3>Reviews from a coding session</h3>
+			<p class="muted small">With the explain-yourself skill, a session can have its changes reviewed, fix what the review finds and update it: "Perform a review, apply meaningful fixes, then update the review." The review shows in the panel as usual.</p>
+			<div class="actions">${Object.keys(AGENTS)
+				.filter((a) => state.agents.installed[a])
+				.map((a) => (state.agents.skills[a] ? `<span class="skill-on">✓ Installed for ${AGENTS[a]}</span>` : `<button class="secondary" data-install-skill="${a}">Install for ${AGENTS[a]}</button>`))
+				.join('')}</div>
+			<h3>Passes</h3>
+			<div class="setting"><label><input type="checkbox" data-setting="passes" ${s.passes ? 'checked' : ''}> Run the passes after each new review</label></div>
+			<p class="muted small">One agent checks the code again, one kind of problem per pass. Off: the review checks for the same while it is written, which is cheaper and less thorough.</p>
+			${state.root === null ? '' : `<div class="setting">${state.passes.map((p) => `<span class="chip ${p.enabled ? '' : 'off'}">${esc(p.title)}${p.enabled ? '' : ' (off)'}</span>`).join(' ')}</div>`}
+			<h3>Deep check</h3>
+			<div class="setting"><label>Run it <select data-setting="reviewers">${mode.map(([id, name]) => option(id, name, s.reviewers)).join('')}</select></label></div>
+			<p class="muted small">One new agent per area of the code reads its files from scratch. Thorough and independent, but several times the cost of the review.</p>
+			${
+				state.root === null
+					? '<p class="muted small">Open a repository to edit its review rules, passes and reviewers.</p>'
+					: `<div class="actions">
 				<button class="secondary" data-command="explainYourself.runPasses" ${state.hasReview ? '' : 'disabled'} title="Run the enabled passes again over the current review, in place of what they found before">Run passes now</button>
 				<button class="secondary" data-command="explainYourself.runReviewers" ${state.hasReview ? '' : 'disabled'} title="Run the deep check over the current review">Run deep check now</button>
 				<button class="secondary" data-command="explainYourself.showPrompt" title="The prompt the last review or update was written from">Show last prompt</button>
-			</div>
-			<p class="muted small">The two switches above are your own settings and apply to all repositories. Everything else on this screen belongs to this repository.</p>
+			</div>`
+			}
 			${state.warnings.length ? `<div class="warnings">${state.warnings.map((w) => `<div class="warn">${esc(w)}</div>`).join('')}</div>` : ''}`;
+	}
+
+	/** The on/off settings of the diffs and of staging. */
+	function display() {
+		return `<h2>Display and behavior</h2>
+			<p class="muted small">Your own settings, for all repositories.</p>
+			${state.toggles
+				.map(
+					(t) => `<h3>${esc(t.group)}</h3>${t.items
+						.map((i) => `<label class="toggle"><input type="checkbox" data-setting="${esc(i.key)}" ${i.on ? 'checked' : ''}><span>${esc(i.name)}<br><span class="muted small">${esc(i.detail)}</span></span></label>`)
+						.join('')}`
+				)
+				.join('')}
+			<p class="small"><a data-all-settings>All settings in VS Code…</a> <span class="muted">Paths of the CLIs, diff algorithm, session search and more.</span></p>`;
 	}
 
 	function textPage(key, item, where, resetLabel) {
@@ -194,11 +265,14 @@
 	function renderMain() {
 		const cur = current();
 		if (!cur) {
-			selected = 'overview';
-			return overview();
+			selected = 'general';
+			return general();
 		}
-		if (cur.kind === 'overview') {
-			return overview();
+		if (cur.kind === 'general') {
+			return general();
+		}
+		if (cur.kind === 'display') {
+			return display();
 		}
 		if (cur.kind === 'rules') {
 			return textPage(selected, cur.item, '.explainyourself/review-rules.md', 'Remove repository rules');
@@ -209,7 +283,7 @@
 	/** Reads the fields of the page into its draft, which marks it as not saved. */
 	function capture() {
 		const cur = current();
-		if (!cur || cur.kind === 'overview' || cur.kind === 'areas') {
+		if (!cur || cur.kind === 'general' || cur.kind === 'display' || cur.kind === 'areas') {
 			return;
 		}
 		const value = (id) => /** @type {HTMLInputElement | null} */ (document.getElementById(id))?.value;
@@ -295,9 +369,15 @@
 		main.querySelectorAll('[data-setting]').forEach((el) =>
 			el.addEventListener('change', () => {
 				const input = /** @type {HTMLInputElement} */ (el);
+				if (input.value === OTHER) {
+					post('otherModel', { agent: input.dataset.agent });
+					return;
+				}
 				post('setting', { key: input.dataset.setting, value: input.type === 'checkbox' ? input.checked : input.value });
 			})
 		);
+		main.querySelectorAll('[data-install-skill]').forEach((b) => b.addEventListener('click', () => post('installSkill', { agent: /** @type {HTMLElement} */ (b).dataset.installSkill })));
+		main.querySelector('[data-all-settings]')?.addEventListener('click', () => post('allSettings'));
 		main.querySelectorAll('[data-confirm]').forEach((b) =>
 			b.addEventListener('click', () => {
 				const id = /** @type {HTMLElement} */ (b).dataset.confirm;
@@ -322,7 +402,7 @@
 					post('savePass', { id: cur.item.id, text: '' });
 				} else if (cur.kind === 'pass') {
 					post('deletePass', { id: cur.item.id });
-					selected = 'overview';
+					selected = 'general';
 				} else if (cur.kind === 'reviewer') {
 					post('deleteReviewer', { repo: repo().prefix, id: cur.item.id });
 					selected = areasKey();
@@ -374,7 +454,7 @@
 			root.innerHTML = '<p class="muted">Loading…</p>';
 			return;
 		}
-		// The page first: it falls back to the overview when what was selected is gone.
+		// The page first: it falls back to the general page when what was selected is gone.
 		const main = renderMain();
 		root.innerHTML = `<div class="layout"><nav>${renderNav()}</nav><main>${main}</main></div>`;
 		bindNav();

@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import type { AgentProgress } from './agent';
+import { ModelChoice } from './models';
 
 /** Setting value for Codex with the model its own configuration picks. */
 export const CODEX_DEFAULT_MODEL = 'codex';
@@ -73,6 +74,7 @@ const tomlKey = (name: string) => (/^[A-Za-z0-9_-]+$/.test(name) ? name : JSON.s
 
 export interface CodexArgsOptions {
 	model?: string;
+	effort?: string;
 	resumeSessionId?: string;
 	fork?: boolean;
 	schemaFile: string;
@@ -96,6 +98,9 @@ export function codexArgs(o: CodexArgsOptions): string[] {
 	o.features.forEach((f) => args.push('--disable', f));
 	if (o.model && o.model !== CODEX_DEFAULT_MODEL) {
 		args.push('-m', o.model);
+	}
+	if (o.effort) {
+		args.push('-c', `model_reasoning_effort=${o.effort}`);
 	}
 	args.push('-');
 	return args;
@@ -301,22 +306,28 @@ export async function findCodex(configured?: string): Promise<string | undefined
 	return best?.file;
 }
 
-/** Models a Codex model catalog lists in the model picker, as [id, display name], in the catalog's order. */
-export function catalogModels(catalogJson: string): [string, string][] {
+/** Models a Codex model catalog lists in the model picker, in the catalog's order. */
+export function catalogModels(catalogJson: string): ModelChoice[] {
 	const catalog = JSON.parse(catalogJson) as { models?: unknown };
 	const models = Array.isArray(catalog.models) ? (catalog.models as Record<string, unknown>[]) : [];
 	return models
 		.filter((m) => typeof m?.slug === 'string' && m.visibility !== 'hide')
 		.sort((a, b) => Number(a.priority ?? 0) - Number(b.priority ?? 0))
-		.map((m) => [m.slug as string, typeof m.display_name === 'string' ? m.display_name : (m.slug as string)]);
+		.map((m) => ({
+			id: m.slug as string,
+			name: typeof m.display_name === 'string' ? m.display_name : (m.slug as string),
+			efforts: Array.isArray(m.supported_reasoning_levels)
+				? (m.supported_reasoning_levels as { effort?: unknown }[]).map((l) => l?.effort).filter((l): l is string => typeof l === 'string')
+				: []
+		}));
 }
 
 /**
- * Models Codex offers, as [id, display name]: the catalog the CLI renders (`codex debug models`), or the catalog cache
+ * Models Codex offers: the catalog the CLI renders (`codex debug models`), or the catalog cache
  * in the Codex home when that fails. The cache is written by whichever Codex client fetched last, which may be an
  * older one that does not know the newest models.
  */
-export async function codexModels(cliPath: string | undefined, home = codexHome()): Promise<[string, string][]> {
+export async function codexModels(cliPath: string | undefined, home = codexHome()): Promise<ModelChoice[]> {
 	if (cliPath) {
 		try {
 			const models = catalogModels(await run(cliPath, ['debug', 'models'], 20000));

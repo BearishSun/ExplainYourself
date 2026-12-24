@@ -1,4 +1,4 @@
-import { AgentKind, AgentModels, AgentPaths, AgentProgress, AgentRun, availableAgent, isMissingSession, runAgent } from './agent';
+import { AgentKind, AgentModels, AgentPaths, AgentProgress, AgentRun, availableAgent, effortOf, isMissingSession, ReviewSession, runAgent } from './agent';
 import { lines } from './anchors';
 import { decode } from './changes';
 import { FileDiff, LineRange } from './diff';
@@ -45,7 +45,7 @@ export interface ExplainOptions {
 	newAgent: AgentKind;
 	repoRoot: string;
 	/** The review session to continue, when it still exists; otherwise a new agent starts. */
-	session?: { id: string; cwd: string; agent: AgentKind };
+	session?: ReviewSession;
 	agent?: AgentSetup;
 	terms?: VcsTerms;
 	onProgress?: (p: AgentProgress) => void;
@@ -140,6 +140,7 @@ export async function explainSection(request: ExplainRequest, options: ExplainOp
 			repoRoot: options.repoRoot,
 			prompt: buildExplainPrompt(request, resume, options.terms),
 			model: options.models[kind],
+			effort: effortOf(options.models, kind, !resume || session!.isNew),
 			resumeSessionId: resume ? session!.id : undefined,
 			schema: EXPLAIN_SCHEMA,
 			...options.agent,

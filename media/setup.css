@@ -1,4 +1,4 @@
-/* The review setup screen. Builds on review.css. */
+/* The settings screen. Builds on review.css. */
 html, body { height: 100%; }
 body { padding: 0; margin: 0; }
 #root { height: 100%; }
@@ -43,8 +43,14 @@ select:focus, input:focus, textarea:focus { outline: 1px solid var(--vscode-focu
 .actions button { padding: 5px 14px; }
 .actions .spacer { flex: 1; }
 button.danger { color: var(--vscode-errorForeground); }
-.steps { padding-left: 22px; margin: 8px 0 12px; }
-.steps li { margin: 10px 0; line-height: 1.45; }
+h3 { margin: 20px 0 4px; font-size: 1.1em; font-weight: 600; }
+table.agents { border-collapse: collapse; margin: 6px 0; align-self: flex-start; }
+table.agents th { text-align: left; font-weight: normal; padding: 3px 18px 3px 0; }
+table.agents thead th { font-size: 0.9em; color: var(--vscode-descriptionForeground); padding-bottom: 0; }
+table.agents td { padding: 3px 10px 3px 0; }
+table.agents select { width: 220px; }
+.toggle { display: flex; align-items: flex-start; gap: 8px; padding: 4px 0; cursor: pointer; line-height: 1.4; }
+.toggle input { margin: 3px 0 0; }
 .setting { margin: 6px 0 0; }
 .setting label { display: inline-flex; align-items: center; gap: 6px; }
 .chip { display: inline-block; padding: 0 7px; border-radius: 9px; font-size: 0.9em; background: var(--vscode-badge-background); color: var(--vscode-badge-foreground); }
@@ -74,3 +80,4 @@ table.areas textarea {
 table.areas select { width: 100%; }
 .row-actions { white-space: nowrap; width: 1%; }
 .row-actions button { margin-left: 2px; padding: 1px 7px; }
+.skill-on { color: var(--vscode-testing-iconPassed, #73c991); margin-right: 8px; }

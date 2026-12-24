@@ -172,7 +172,7 @@
       },
       {
         "command": "explainYourself.settings",
-        "title": "Display Settings…",
+        "title": "Settings",
         "category": "ExplainYourself",
         "icon": "$(settings-gear)"
       },
@@ -188,7 +188,7 @@
       },
       {
         "command": "explainYourself.useInSession",
-        "title": "Generate Review from Inside a Claude Session (/explain-yourself)",
+        "title": "Install the explain-yourself Skill (Reviews from Claude Code and Codex Sessions)",
         "category": "ExplainYourself"
       },
       {
@@ -210,12 +210,6 @@
         "command": "explainYourself.showPrompt",
         "title": "Show Last Prompt Sent to the Agent",
         "category": "ExplainYourself"
-      },
-      {
-        "command": "explainYourself.setup",
-        "title": "Review Setup (Rules, Passes and Reviewers)",
-        "category": "ExplainYourself",
-        "icon": "$(settings)"
       },
       {
         "command": "explainYourself.editReviewRules",
@@ -242,11 +236,6 @@
         "title": "Commit Staged Changes…",
         "category": "ExplainYourself",
         "icon": "$(git-commit)"
-      },
-      {
-        "command": "explainYourself.setReviewerMode",
-        "title": "Set When the Deep Check Runs",
-        "category": "ExplainYourself"
       },
       {
         "command": "explainYourself.stageUncovered",
@@ -356,21 +345,6 @@
         "command": "explainYourself.stageCategory",
         "title": "Stage Category",
         "category": "ExplainYourself"
-      },
-      {
-        "command": "explainYourself.setToggle",
-        "title": "Set Highlight Toggle",
-        "category": "ExplainYourself"
-      },
-      {
-        "command": "explainYourself.setModel",
-        "title": "Set Review Model",
-        "category": "ExplainYourself"
-      },
-      {
-        "command": "explainYourself.setNewAgent",
-        "title": "Set Agent for New Reviews",
-        "category": "ExplainYourself"
       }
     ],
     "menus": {
@@ -381,10 +355,6 @@
         },
         {
           "command": "explainYourself.generateFresh",
-          "when": "false"
-        },
-        {
-          "command": "explainYourself.useInSession",
           "when": "false"
         },
         {
@@ -413,18 +383,6 @@
         },
         {
           "command": "explainYourself.stageCategory",
-          "when": "false"
-        },
-        {
-          "command": "explainYourself.setToggle",
-          "when": "false"
-        },
-        {
-          "command": "explainYourself.setModel",
-          "when": "false"
-        },
-        {
-          "command": "explainYourself.setNewAgent",
           "when": "false"
         },
         {
@@ -457,10 +415,6 @@
         },
         {
           "command": "explainYourself.setSubmodules",
-          "when": "false"
-        },
-        {
-          "command": "explainYourself.setReviewerMode",
           "when": "false"
         },
         {
@@ -700,6 +654,37 @@
           "type": "string",
           "default": "claude-sonnet-5-5",
           "description": "Claude model for reviews that run in Claude Code: those that fork or continue a Claude Code session, and new reviews when explainYourself.newAgent is claude. For example \"claude-sonnet-5-5\" or \"opus\". Empty: the Claude Code default."
+        },
+        "explainYourself.effort": {
+          "type": "string",
+          "enum": [
+            "",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "enumDescriptions": [
+            "The effort of your Claude Code settings",
+            "Fastest and cheapest",
+            "",
+            "",
+            "",
+            "Slowest and most expensive"
+          ],
+          "default": "",
+          "description": "Effort level of everything the extension runs in Claude Code: reviews, passes, updates, the deep check, Elaborate and commit messages. Empty: the effort of your Claude Code settings."
+        },
+        "explainYourself.codexEffort": {
+          "type": "string",
+          "default": "",
+          "description": "Effort level of everything the extension runs in Codex, such as \"medium\" or \"high\"; the levels depend on the model. Empty: the effort of your Codex config."
+        },
+        "explainYourself.newAgentEffort": {
+          "type": "string",
+          "default": "",
+          "description": "Effort level of the agents started without a coding session, where it should differ: new reviews and their updates, separate passes and the deep check. Applies to the agent of explainYourself.newAgent. Empty: the effort set for that agent."
         },
         "explainYourself.codexModel": {
           "type": "string",

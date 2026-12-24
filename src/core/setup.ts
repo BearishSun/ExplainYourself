@@ -5,7 +5,7 @@ import { BUILTIN_PASSES, loadPasses, validPassId } from './passes';
 import { GENERAL_REVIEWER, NO_REVIEWER, reviewersFile, Scrutiny } from './reviewers';
 
 /**
- * Reads and writes what the setup screen edits: the review rules, passes and reviewer config of a
+ * Reads and writes what the settings screen edits: the review rules, passes and reviewer config of a
  * repository, all under its `.explainyourself` folder.
  */
 
@@ -66,7 +66,7 @@ function inline(v: unknown): string {
 
 /**
  * The config as text: one pass, reviewer and area per line, the way such files are written by hand, so that a
- * save from the setup screen leaves a readable diff.
+ * save from the settings screen leaves a readable diff.
  */
 export function formatConfig(data: Json): string {
 	const out: string[] = [];

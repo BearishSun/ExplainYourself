@@ -5,6 +5,7 @@ import { indexRanges } from './core/coverage';
 import { DiffLine, FileDiff } from './core/diff';
 import { setGitPath } from './core/exec';
 import { explainSection } from './core/explain';
+import { saveCliSettings } from './core/cliSettings';
 import { migrateUserData } from './core/legacy';
 import { clientInfo, pendingChanges, runP4, setP4Path } from './core/p4';
 import { defaultShadowRoot, P4Base, pruneShadows } from './core/p4shadow';
@@ -14,12 +15,12 @@ import { selectSections } from './core/stager';
 import { StatusEntry } from './core/status';
 import { vcsTerms } from './core/vcs';
 import { ChangesTree } from './ui/changesTree';
-import { agentModels, ClaudeAccount, migrateModelSetting, newAgent } from './ui/claude';
+import { agentModels, ClaudeAccount, cliSettings, migrateModelSetting, newAgent } from './ui/claude';
 import { AGENT_NAMES, AgentKind } from './core/agent';
 import { CommitPanel } from './ui/commitView';
 import { SetupPanel } from './ui/setupView';
 import { ContentProvider, DiffController } from './ui/diffs';
-import { diffColorEnabled, ReviewView, setDiffColor } from './ui/reviewView';
+import { ReviewView } from './ui/reviewView';
 import { updateSkillIfInstalled, useInSession } from './ui/skill';
 import { AppState } from './ui/state';
 import { config, DiffView, errorMessage, log, SCHEME, uiTerms } from './ui/util';
@@ -58,6 +59,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<Explai
 		const folder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
 		return state.repo?.agent.configDir ?? (folder ? claudeConfigDirFor(folder) : undefined);
 	};
+	// Tests run in the real home folder: they leave the skills and settings there alone.
+	const testing = context.extensionMode === vscode.ExtensionMode.Test;
 	const account = new ClaudeAccount(accountConfigDir());
 	const diffs = new DiffController(state);
 	const reviewView = new ReviewView(context.extensionUri, state, account);
@@ -65,7 +68,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Explai
 	const treeView = vscode.window.createTreeView('explainYourself.changes', { treeDataProvider: tree, canSelectMany: true });
 	const commitPanel = new CommitPanel(context.extensionUri, state, account, context.globalState);
 
-	const setupPanel = new SetupPanel(context.extensionUri, state);
+	const setupPanel = new SetupPanel(context.extensionUri, state, account);
 	context.subscriptions.push(state, account, diffs, treeView, commitPanel, setupPanel);
 	context.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider(SCHEME, new ContentProvider(state)));
 	context.subscriptions.push(vscode.window.registerWebviewViewProvider('explainYourself.review', reviewView, { webviewOptions: { retainContextWhenHidden: true } }));
@@ -123,7 +126,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Explai
 		await context.workspaceState.update(LAST_WORKSPACE_REPO_KEY, state.repo!.root);
 		await context.workspaceState.update(LAST_P4_KEY, undefined);
 		setRepoContext();
-		updateSkillIfInstalled(context.extensionPath, [claudeConfigDir(), state.repo!.agent.configDir]);
+		testing || updateSkillIfInstalled(context.extensionPath, [claudeConfigDir(), state.repo!.agent.configDir]);
 	};
 
 	const openP4 = async (cwd: string, change: string, known?: { client: string; root: string }) => {
@@ -133,7 +136,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Explai
 		await context.workspaceState.update(LAST_P4_KEY, last);
 		await context.workspaceState.update(LAST_WORKSPACE_REPO_KEY, undefined);
 		setRepoContext();
-		updateSkillIfInstalled(context.extensionPath, [claudeConfigDir(), state.repo!.agent.configDir]);
+		testing || updateSkillIfInstalled(context.extensionPath, [claudeConfigDir(), state.repo!.agent.configDir]);
 	};
 
 	/** Directory p4 runs in to find the client: the open changelist's root, or the first workspace folder. */
@@ -396,9 +399,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Explai
 	register('explainYourself.runPasses', () => startGeneration({ kind: 'passes' }, false));
 	register('explainYourself.commit', () => commitPanel.show());
 
-	register('explainYourself.setReviewerMode', (mode: string) => config().update('reviewers', mode, vscode.ConfigurationTarget.Global));
 
-	register('explainYourself.setup', (page?: string) => setupPanel.show(typeof page === 'string' ? page : undefined));
 	register('explainYourself.editReviewers', () => setupPanel.show('reviewers'));
 	register('explainYourself.updateReview', () => startGeneration({ kind: 'update' }));
 	register('explainYourself.generateFresh', () => startGeneration({ kind: 'fresh' }));
@@ -438,7 +439,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<Explai
 		await vscode.window.showTextDocument(file, { preview: true });
 	});
 	register('explainYourself.editReviewRules', () => setupPanel.show('rules'));
-	register('explainYourself.useInSession', () => useInSession(context.extensionPath, state.repo?.root, state.repo?.agent.configDir, state.repo?.p4?.change));
+	register('explainYourself.useInSession', async (agent?: AgentKind) => {
+		const found = (['claude', 'codex'] as const).filter((a) => account.paths[a]);
+		await useInSession(context.extensionPath, agent === 'claude' || agent === 'codex' ? [agent] : found.length > 0 ? found : ['claude'], state.repo?.agent.configDir);
+	});
 
 	register('explainYourself.openSection', (id: string) => diffs.openSection(id));
 	register('explainYourself.compareSection', (arg: string | vscode.CommentThread) => {
@@ -485,7 +489,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Explai
 		if (!found || !review) {
 			return;
 		}
-		if (explaining || (state.generation && !state.generation.done)) {
+		if (explaining || state.externalRun || (state.generation && !state.generation.done)) {
 			vscode.window.showInformationMessage(`ExplainYourself: wait until ${explaining ? `"${explaining}" is explained` : 'the review is generated'}.`);
 			return;
 		}
@@ -510,7 +514,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Explai
 						repoRoot: state.repo!.root,
 						session:
 							source.reviewSessionId && source.reviewCwd && fs.existsSync(source.reviewCwd)
-								? { id: source.reviewSessionId, cwd: source.reviewCwd, agent: source.agent ?? 'claude' }
+								? { id: source.reviewSessionId, cwd: source.reviewCwd, agent: source.agent ?? 'claude', isNew: source.kind === 'fresh' }
 								: undefined,
 						agent: state.repo!.agent,
 						terms: vcsTerms(state.repo!.p4Info),
@@ -541,67 +545,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Explai
 		}
 	});
 
-	// Every on/off setting, in one checklist; the title button opens the rest (model, paths, diff algorithm).
-	register('explainYourself.settings', async () => {
-		type Item = vscode.QuickPickItem & { key?: string; on?: boolean };
-		const setting = (key: string, label: string, detail: string, fallback: boolean): Item => ({ key, label, detail, on: config().get<boolean>(key, fallback) });
-		const items: Item[] = [
-			{ label: 'Diffs', kind: vscode.QuickPickItemKind.Separator },
-			{ key: 'changedLines', label: 'Changed lines', detail: 'Diff background on changed lines.', on: diffColorEnabled('changedLines') },
-			{ key: 'changedWords', label: 'Changed words', detail: 'Diff background on changed words.', on: diffColorEnabled('changedWords') },
-			setting('showSummaries', 'Summaries in diffs', 'Section summaries as comments above each section.', true),
-			setting('summariesExpanded', 'Summaries expanded', 'Expand those comments by default.', true),
-			setting('highlightSections', 'Section highlights', 'Shade the lines each section covers.', true),
-			setting('codeLens', 'Stage hunk buttons', '"Stage hunk" / "Unstage hunk" above each hunk.', true),
-			setting('plainCompare', 'Plain Old ↔ New', 'No highlights, summaries or buttons in the old/new comparison.', false),
-			setting('stageFromEditors', 'Staging in plain editors', 'Stage hunk buttons in editors of repository files too, not only in diffs.', false),
-			{ label: 'Review', kind: vscode.QuickPickItemKind.Separator },
-			setting('jumpToNextSection', 'Jump to the next section', 'After staging a section, open the next one with unstaged changes.', true),
-			setting('askForSession', 'Ask which session to fork', 'Before generating a review; otherwise the best match is used.', true)
-		];
-		const all = { iconPath: new vscode.ThemeIcon('settings-gear'), tooltip: 'All ExplainYourself settings: model, paths, diff algorithm…' };
-		const pick = vscode.window.createQuickPick<Item>();
-		pick.title = 'ExplainYourself settings';
-		pick.placeholder = 'Check the settings to turn on, then press Enter';
-		pick.canSelectMany = true;
-		pick.matchOnDetail = true;
-		pick.items = items;
-		pick.selectedItems = items.filter((i) => i.on);
-		pick.buttons = [all];
-		const accepted = await new Promise<boolean>((resolve) => {
-			pick.onDidAccept(() => resolve(true));
-			pick.onDidHide(() => resolve(false));
-			pick.onDidTriggerButton(() => {
-				resolve(false);
-				vscode.commands.executeCommand('workbench.action.openSettings', '@ext:markopintera.explain-yourself');
-			});
-			pick.show();
-		});
-		const selected = new Set(pick.selectedItems);
-		pick.dispose();
-		if (!accepted) {
-			return;
-		}
-		for (const item of items.filter((i) => i.key && selected.has(i) !== i.on)) {
-			await vscode.commands.executeCommand('explainYourself.setToggle', item.key, selected.has(item));
-		}
-	});
-	register('explainYourself.setToggle', async (name: string, value: boolean) => {
-		if (name === 'changedLines' || name === 'changedWords') {
-			await setDiffColor(name, value);
-		} else {
-			// Older names of two settings.
-			const key = name === 'summaries' ? 'showSummaries' : name;
-			await config().update(key, value, vscode.ConfigurationTarget.Global);
-		}
-	});
-	// The model of one agent: `model` holds Claude's, `codexModel` Codex's. A single argument is Claude's model.
-	register('explainYourself.setModel', (agentOrModel: string, model?: string) =>
-		model === undefined
-			? config().update('model', agentOrModel, vscode.ConfigurationTarget.Global)
-			: config().update(agentOrModel === 'codex' ? 'codexModel' : 'model', model, vscode.ConfigurationTarget.Global)
-	);
-	register('explainYourself.setNewAgent', (agent: AgentKind) => config().update('newAgent', agent, vscode.ConfigurationTarget.Global));
+	register('explainYourself.settings', (page?: string) => setupPanel.show(typeof page === 'string' ? page : undefined));
 	register('explainYourself.toggleInline', async () => {
 		const diffConfig = vscode.workspace.getConfiguration('diffEditor');
 		await diffConfig.update('renderSideBySide', !diffConfig.get('renderSideBySide', true), vscode.ConfigurationTarget.Global);
@@ -626,7 +570,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<Explai
 	await migrateLegacySettings(context);
 	setRepoContext();
 	account.refresh();
-	updateSkillIfInstalled(context.extensionPath);
+	if (!testing) {
+		updateSkillIfInstalled(context.extensionPath);
+		// What a review started from a coding session goes by.
+		const share = () => saveCliSettings(cliSettings(account.paths)).catch((e) => log(`Could not share the settings with the command line: ${errorMessage(e)}`));
+		context.subscriptions.push(
+			account.onDidChange(share),
+			vscode.workspace.onDidChangeConfiguration((e) => e.affectsConfiguration('explainYourself') && (account.paths.claude || account.paths.codex) && share())
+		);
+	}
 	offerDiffCodeLens(context);
 
 	// Reopen what this workspace reviewed last; otherwise a workspace folder's repository. The repository used last in

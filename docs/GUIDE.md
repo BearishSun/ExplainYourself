@@ -33,7 +33,7 @@ Diffs open in VS Code's own diff editor, so syntax highlighting, editing, and VS
 6. The agent groups sections that show parts of one entity, such as a method's declaration in a header and its definition in the source file. In a diff, `Ctrl+Alt+O` jumps to the next section of the group, and the summary above a grouped section links its partners. Section cards in the panel link them too.
 7. Clicking a section always opens it as a diff. Mostly rewritten code can be easier to read as two complete versions: **Old ↔ New** on a section with an old version opens the HEAD version read-only on the left and the working tree file on the right, both scrolled to the section and without diff markup. **Diff** switches back, and the editor title bar has the same switch. The right side is the real file, so editing and `Ctrl+Alt+S` work there.
 
-The Review view title bar holds **Undo**, **Redo**, the inline ⇄ side-by-side switch, the Claude account, and **Settings**. **Settings** is a checklist of every on/off setting: VS Code's changed-line and changed-word colors, the summaries in diffs and whether they start expanded, section highlights, the Stage hunk CodeLenses, **Plain Old ↔ New** (no highlights, summaries or CodeLenses in the comparison), staging from plain editors, jumping to the next section after staging, and asking which session to fork. The gear in its title opens the remaining settings, such as the model, the claude and git paths and the diff algorithm.
+The Review view title bar holds **Undo**, **Redo**, the inline ⇄ side-by-side switch, the Claude account, and **Settings**. **Settings** (the gear) opens the [settings screen](#settings-screen).
 
 ## Updating the review
 
@@ -74,7 +74,7 @@ A finding about one section appears on that section: as the warning icon in the 
 
 The agent also reads the instruction files for coding agents that apply to the changed files: `CLAUDE.md`, `AGENTS.md` and `.claude/CLAUDE.md` in the repository root and in every directory on the way to a changed file. The code style pass holds the changes to the conventions they state, with the tag **Convention**.
 
-The rules are a Markdown file you can edit, in the [review setup](#review-setup): **Setup** in the panel, or **ExplainYourself: Edit Review Rules**. What you save there is stored in the repository. The agent uses the first of these that exists:
+The rules are a Markdown file you can edit, in the [settings screen](#settings-screen): the gear, then **Review rules**, or **ExplainYourself: Edit Review Rules**. What you save there is stored in the repository. The agent uses the first of these that exists:
 
 1. `.explainyourself/review-rules.md` in the repository, shared with everyone who works on it;
 2. `~/.explainyourself/review-rules.md`, your own rules for all repositories;
@@ -115,19 +115,18 @@ Five passes are built in, and run in this order:
 
 A pass works from what the agent has read, and opens more code only where a judgment depends on it: the more calls a pass makes, the more it costs. In a file of high scrutiny it follows the changed code to its callers; in a file of low scrutiny it reports only critical findings (see [areas and scrutiny](#deep-check-reviewer-agents)).
 
-- **Update review** runs no passes of its own. The one update turn, in the session of the review, checks the edited code the way the passes did, and replaces their findings in the sections the edits touch.
+- **Update review** runs no passes of its own. The one update turn, in the session of the review, checks the edited code the way the passes did. It also goes through every open finding, removes those that no longer hold, whichever pass or reviewer reported them, and brings the counts and verdicts in the list of checks up to date.
 - **Run passes** under that list runs the enabled passes again over the whole change set, in place of what they found before: for when you changed their instructions or added one. After a review by a fork of the coding session, it starts a new agent again: the last one does not know what changed since.
-- `explainYourself.passes` (**Passes** under **▾**) says whether the passes run as turns of their own. Off, the review checks for the same kinds of problems while it is written, in the one turn it has: cheaper, and less thorough.
-- A review written by `/explain-yourself` in your own session works the same way: it checks for the kinds of problems of the enabled passes itself. **Run passes** starts a new agent for separate passes, which reads the review and the diff first.
+- `explainYourself.passes` (**Passes** in the [settings screen](#settings-screen)) says whether the passes run as turns of their own. Off, the review checks for the same kinds of problems while it is written, in the one turn it has: cheaper, and less thorough.
 - The first pass costs the most. A new agent reads the review and the diff for it. The review's own session has read them, but a pass changes what the session returns, so it reads its context again at full price once. The passes after the first are cheap.
 
-Each pass can be turned off and reworded, and a repository can add passes of its own, in the [review setup](#review-setup).
+Each pass can be turned off and reworded, and a repository can add passes of its own, in the [settings screen](#settings-screen).
 
 ## Deep check: reviewer agents
 
-The deep check is the thorough and expensive way to check the implementation: one new agent per area of the code, each with the instructions of that area's **reviewer**. Every agent reads its files from scratch, which makes it a second pair of eyes that is not anchored on the review, and several times the cost of the review itself. It runs when you start it: **Run deep check** under the list of passes, or **ExplainYourself: Run the Deep Check**. `explainYourself.reviewers` (**Deep check** under **▾**) can make it follow every new review, or every review and update.
+The deep check is the thorough and expensive way to check the implementation: one new agent per area of the code, each with the instructions of that area's **reviewer**. Every agent reads its files from scratch, which makes it a second pair of eyes that is not anchored on the review, and several times the cost of the review itself. It runs when you start it: **Run deep check** under the list of passes, or **ExplainYourself: Run the Deep Check**. `explainYourself.reviewers` (**Deep check** in the [settings screen](#settings-screen)) can make it follow every new review, or every review and update.
 
-`.explainyourself/reviewers.json` in a repository names the reviewers and assigns folders to them, and says how much each folder matters. The [review setup](#review-setup) edits it; this is what it holds:
+`.explainyourself/reviewers.json` in a repository names the reviewers and assigns folders to them, and says how much each folder matters. The [settings screen](#settings-screen) edits it; this is what it holds:
 
 ```json
 {
@@ -153,9 +152,39 @@ A submodule can have its own `.explainyourself/reviewers.json`, with paths relat
 
 Each reviewer is launched once per deep check, with all of its files, in the agent and with the model of the review, a few at a time. With the deep check set to follow updates, **Update review** continues each reviewer's session for the files that changed: it checks whether its earlier findings there still hold, and looks at the edits.
 
-## Review setup
+## Reviews from a coding session
 
-**Setup** in the panel, or **ExplainYourself: Review Setup**, opens a screen where everything that steers a review is edited. What you save goes to the `.explainyourself` folder of the repository, so that it can be committed and shared; each page names its file and can open it in an editor.
+The session that writes the code can have it reviewed, fix what the review finds, and update the review, all from one request:
+
+> Perform a review, apply meaningful fixes, then update the review. Tell the reviewer that the parser runs on untrusted input.
+
+This takes the `explain-yourself` skill, once per agent: **Install for Claude Code** and **Install for Codex** in the [settings screen](#settings-screen), or **ExplainYourself: Install the explain-yourself Skill**. The extension keeps an installed skill up to date. In Claude Code, `/explain-yourself` starts it too. No server is needed: the skill runs a command line program that comes with the extension.
+
+| Command | |
+| --- | --- |
+| `review` | Writes a new review. A fork of the session explains the changes and a new agent runs the passes; with `--new-agent`, a new agent does both. |
+| `update` | Brings the review up to date after edits. |
+| `findings` | Lists the open findings. |
+
+- **In VS Code.** The review is the same one the panel shows, so it appears there, with its progress and a **Cancel** button while it is written. VS Code does not have to be open. Only one review runs at a time, wherever it was started.
+- **Message.** `--message "<text>"` or `--message-file <file>` adds to the reviewer's prompt. The reviewer takes it as context: it still reports a problem that the message says is none. In an update, it is where the session says which findings it left and why; the reviewer removes those whose reason holds.
+- **Settings.** Agents, models, effort levels and checks are those of the extension. It keeps a copy for the command line in `~/.explainyourself/settings.json`, written when VS Code starts and when a setting changes.
+- **Permissions.** Claude Code asks once whether the session may use the skill, and may ask again for `update`, because the skill's permission ends with the turn that loaded it.
+- **Cost.** A fork carries the whole session along, so a review from a very long session costs more. `--new-agent` avoids that.
+- **Codex** runs commands in a sandbox without network, so the skill has it ask to run these outside the sandbox.
+- **Perforce.** The commands take `--p4-change <number>`, and `review` also `--p4-base shelf|depot`.
+
+## Settings screen
+
+The gear in the title bar of the Review view, or **ExplainYourself: Settings**, opens a screen with two kinds of settings. **General** and **Display and behavior** are your own and apply to all repositories; they are VS Code settings, and work without an open repository.
+
+- **General** holds the agents and when the checks run.
+  - *Claude Code* and *Codex*: the model and the effort level of each. The model lists come from the CLIs. For Claude, a newer Claude Code that the desktop app or the VS Code extension brought along is asked too, because an older CLI runs new models but does not list them. **Other…** takes the id of any other model.
+  - *New agents*: the agent that starts when a review continues no session, and an effort level of its own. It applies to new reviews and their updates, separate passes and the deep check.
+  - *Passes* and *Deep check*: whether and when each runs by itself.
+- **Display and behavior** holds the on/off settings of diffs and staging, such as VS Code's changed-line and changed-word colors, the summaries in diffs, section highlights, **Plain Old ↔ New**, jumping to the next section after staging, and asking which session to fork. A link opens the remaining settings, such as paths and the diff algorithm.
+
+The other pages steer the reviews of the open repository. What you save there goes to its `.explainyourself` folder, so that it can be committed and shared; each page names its file and can open it in an editor.
 
 | Page | What it edits | Stored in |
 | --- | --- | --- |
@@ -165,7 +194,6 @@ Each reviewer is launched once per deep check, with all of its files, in the age
 
 - A page that shows built-in text stores nothing until you change it, and **Use built-in text** removes your version again, so that the built-in text follows later versions of the extension.
 - The rules and the passes of a review come from the repository that is open. A submodule's own apply when it is opened on its own.
-- The two switches on the overview page, whether passes run and when the deep check runs, are your own settings and apply to all repositories.
 - The rest of the prompt (who the review is written for, what categories and sections hold, the reading order, how findings are written) is not a project's to edit. It is in the `prompts` folder of the extension, one Markdown file per part; **Show last prompt** shows the whole prompt as it was sent.
 
 ## Committing
@@ -245,16 +273,16 @@ After the agent returns the review, the extension checks that its sections cover
 
 With several Claude Code profiles, such as a work account in `~/.claude-work`, a repository names its profile in `.claude/profile`: a file containing `work` selects `~/.claude-work`, and in general `<name>` selects `~/.claude-<name>`. Without the file, or when that folder does not exist, the default profile is used (`CLAUDE_CONFIG_DIR`, or `~/.claude`). The extension then searches that profile's transcripts, runs every review agent in it (so a forked session continues under the same account), shows its account and profile name in the status bar and the Review panel, and installs `/explain-yourself` there.
 
-Claude review agents use Sonnet 5.5 (`claude-sonnet-5-5`) unless `explainYourself.model` says otherwise, and Codex agents the model of `explainYourself.codexModel`; choose both under **▾** next to **Generate review** or **Update review**. Below the buttons, the panel shows the chosen models. With the review, it shows the agent and model that wrote it, and the cost. Runs that resume or fork a session report the session's whole cost, so for those the extension estimates the run's share from its token counts and shows it with ≈.
+Claude review agents use Sonnet 5.5 (`claude-sonnet-5-5`) unless `explainYourself.model` says otherwise, and Codex agents the model of `explainYourself.codexModel`; choose both, and the effort levels, in the [settings screen](#settings-screen). Below the buttons, the panel shows the chosen models. With the review, it shows the agent and model that wrote it, and the cost. Runs that resume or fork a session report the session's whole cost, so for those the extension estimates the run's share from its token counts and shows it with ≈.
 
 Agents run read-only: `Read`, `Grep`, `Glob`, and read-only git commands (Codex agents: its read-only sandbox). The review is stored in `.git/explainyourself/review.json`, next to the annotated diff the agent reads (`changes.txt`) and the last prompt sent to the agent (`prompt.md`; open it with the **Prompt** link in the panel or **ExplainYourself: Show Last Prompt Sent to the Agent**).
 
 ## Codex
 
-Reviews run in Claude Code or Codex, and each has its own model: `explainYourself.model` for Claude, `explainYourself.codexModel` for Codex (empty: the model of your Codex config). Pick both under **▾** next to **Generate review**; the Codex list is the catalog of Codex's own model picker. The session decides the agent, so working in both needs no switching:
+Reviews run in Claude Code or Codex, and each has its own model: `explainYourself.model` for Claude, `explainYourself.codexModel` for Codex (empty: the model of your Codex config). Pick both in the [settings screen](#settings-screen); the Codex list is the catalog of Codex's own model picker. The session decides the agent, so working in both needs no switching:
 
 - **Sessions.** The session search covers Codex sessions too (`~/.codex/sessions`, or `$CODEX_HOME/sessions`), ranked together with the Claude Code sessions by the uncommitted lines they wrote. Each session is forked by its own agent with that agent's model: a Codex session with `codex exec fork`, a Claude Code session with `claude --resume --fork-session`. A session that cannot be forked, because its CLI is missing or the folder it ran in is gone, is read by a new agent instead.
-- **New agents.** The session list offers a new Claude Code agent and a new Codex agent. `explainYourself.newAgent` (**New agents** under **▾**) picks the agent when nothing asks: **Generate Fresh Review**, and generation without the question when no session wrote the changes.
+- **New agents.** The session list offers a new Claude Code agent and a new Codex agent. `explainYourself.newAgent` (**New agents** in the settings screen) picks the agent when nothing asks: **Generate Fresh Review**, and generation without the question when no session wrote the changes.
 - **Updates.** **Update review**, **Elaborate** and the follow-up pass continue the review's own session in its agent (`codex exec resume` for Codex). If that agent's CLI is gone, the other agent updates the review from the review file.
 - **Read-only.** Codex has no list of allowed tools, so the agent runs in Codex's read-only sandbox (`sandbox_mode=read-only`, no approval prompts), with your MCP servers and the features that reach outside the repository (apps, plugins, browsers, image generation, memories) turned off for the run.
 - **CLI.** The extension uses the newest Codex CLI it finds: `codex` on PATH, or the one inside the Codex app. Forking needs a recent CLI; the Codex app's is recent, an old npm install may not be. Set `explainYourself.codexPath` to pick one.
@@ -267,9 +295,12 @@ Review sessions show up in Codex's session list, like Claude Code review session
 
 | Setting | Default | |
 | --- | --- | --- |
-| `explainYourself.model` | `claude-sonnet-5-5` | Claude model for reviews that run in Claude Code, e.g. `opus`. Empty: the Claude Code default. Also under **▾** next to the Generate button. |
+| `explainYourself.model` | `claude-sonnet-5-5` | Claude model for reviews that run in Claude Code, e.g. `opus`. Empty: the Claude Code default. |
+| `explainYourself.effort` | (Claude Code settings) | Effort level of everything the extension runs in Claude Code: `low`, `medium`, `high`, `xhigh` or `max`. Empty: the effort of your Claude Code settings. |
 | `explainYourself.codexModel` | (Codex config) | Codex model for reviews that run in Codex, e.g. `gpt-6.3-astra`. |
+| `explainYourself.codexEffort` | (Codex config) | Effort level of everything the extension runs in Codex; the levels depend on the model. |
 | `explainYourself.newAgent` | `claude` | Agent for reviews that continue no session: `claude` or `codex`. |
+| `explainYourself.newAgentEffort` | (as the agent) | Effort level of agents started without a coding session, for the agent of `newAgent`. |
 | `explainYourself.passes` | on | After a new review, check the code again in [passes](#passes). Off: the review checks for the same in its one turn. |
 | `explainYourself.reviewers` | `off` | When the [deep check](#deep-check-reviewer-agents) runs by itself: `off` (only when you start it), `newReviews` or `always` (after reviews and updates). |
 | `explainYourself.spotCheckPercent` | 8 | Percentage of the changed implementation lines that the sections of high importance include as a random sample. |

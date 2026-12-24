@@ -35,21 +35,19 @@ pkg.contributes = {
 		{ ...cmd('explainYourself.redo', 'Redo Stage/Unstage', 'redo'), enablement: 'explainYourself.canRedo' },
 		cmd('explainYourself.generate', 'Generate Review', 'sparkle'),
 		cmd('explainYourself.updateReview', 'Update Review (Re-review Changed Files)', 'sync'),
-		cmd('explainYourself.settings', 'Display Settings…', 'settings-gear'),
+		cmd('explainYourself.settings', 'Settings', 'settings-gear'),
 		cmd('explainYourself.generateFromSession', 'Generate Review from a Coding Session…'),
 		cmd('explainYourself.generateFresh', 'Generate Review with a New Agent'),
-		cmd('explainYourself.useInSession', 'Generate Review from Inside a Claude Session (/explain-yourself)'),
+		cmd('explainYourself.useInSession', 'Install the explain-yourself Skill (Reviews from Claude Code and Codex Sessions)'),
 		cmd('explainYourself.cancelGeneration', 'Cancel Review Generation'),
 		cmd('explainYourself.selectSubmodules', 'Select Submodules to Review…'),
 		cmd('explainYourself.setSubmodules', 'Set Submodules to Review'),
 		cmd('explainYourself.showPrompt', 'Show Last Prompt Sent to the Agent'),
-		cmd('explainYourself.setup', 'Review Setup (Rules, Passes and Reviewers)', 'settings'),
 		cmd('explainYourself.editReviewRules', 'Edit Review Rules'),
 		cmd('explainYourself.editReviewers', 'Edit Reviewers (Areas, Scrutiny and Reviewer Agents)'),
 		cmd('explainYourself.runPasses', 'Run the Passes Again'),
 		cmd('explainYourself.runReviewers', 'Run the Deep Check (Reviewer Agents)'),
 		cmd('explainYourself.commit', 'Commit Staged Changes…', 'git-commit'),
-		cmd('explainYourself.setReviewerMode', 'Set When the Deep Check Runs'),
 		cmd('explainYourself.stageUncovered', 'Stage Changes Not Covered by the Review'),
 		cmd('explainYourself.stageSection', 'Stage Section', 'check'),
 		// The same command without an icon: comment title bars then show its name, a larger target than an icon.
@@ -71,14 +69,11 @@ pkg.contributes = {
 		cmd('explainYourself.openDiffAt', 'Open Diff at Line'),
 		cmd('explainYourself.stageHunk', 'Stage Hunk'),
 		cmd('explainYourself.unstageHunk', 'Unstage Hunk'),
-		cmd('explainYourself.stageCategory', 'Stage Category'),
-		cmd('explainYourself.setToggle', 'Set Highlight Toggle'),
-		cmd('explainYourself.setModel', 'Set Review Model'),
-		cmd('explainYourself.setNewAgent', 'Set Agent for New Reviews')
+		cmd('explainYourself.stageCategory', 'Stage Category')
 	],
 	menus: {
 		commandPalette: [
-			...['generateFromSession', 'generateFresh', 'useInSession', 'compareSection', 'openSection','openDiff', 'openDiffAt', 'stageHunk', 'unstageHunk', 'stageCategory', 'setToggle', 'setModel', 'setNewAgent', 'stageSection', 'stageSectionLabel', 'markSectionReviewed', 'revealSection', 'explainSection', 'stageFile', 'unstageFile', 'setSubmodules', 'setReviewerMode'].map(
+			...['generateFromSession', 'generateFresh', 'compareSection', 'openSection','openDiff', 'openDiffAt', 'stageHunk', 'unstageHunk', 'stageCategory', 'stageSection', 'stageSectionLabel', 'markSectionReviewed', 'revealSection', 'explainSection', 'stageFile', 'unstageFile', 'setSubmodules'].map(
 				(c) => ({ command: `explainYourself.${c}`, when: 'false' })
 			),
 			{ command: 'explainYourself.commit', when: 'explainYourself.vcs == git' }
@@ -155,6 +150,15 @@ pkg.contributes = {
 				description: 'How often an open Perforce changelist is checked for files that joined or left it, or whose base revision changed.'
 			},
 			'explainYourself.model': { type: 'string', default: 'claude-sonnet-5-5', description: 'Claude model for reviews that run in Claude Code: those that fork or continue a Claude Code session, and new reviews when explainYourself.newAgent is claude. For example "claude-sonnet-5-5" or "opus". Empty: the Claude Code default.' },
+			'explainYourself.effort': {
+				type: 'string',
+				enum: ['', 'low', 'medium', 'high', 'xhigh', 'max'],
+				enumDescriptions: ['The effort of your Claude Code settings', 'Fastest and cheapest', '', '', '', 'Slowest and most expensive'],
+				default: '',
+				description: 'Effort level of everything the extension runs in Claude Code: reviews, passes, updates, the deep check, Elaborate and commit messages. Empty: the effort of your Claude Code settings.'
+			},
+			'explainYourself.codexEffort': { type: 'string', default: '', description: 'Effort level of everything the extension runs in Codex, such as "medium" or "high"; the levels depend on the model. Empty: the effort of your Codex config.' },
+			'explainYourself.newAgentEffort': { type: 'string', default: '', description: 'Effort level of the agents started without a coding session, where it should differ: new reviews and their updates, separate passes and the deep check. Applies to the agent of explainYourself.newAgent. Empty: the effort set for that agent.' },
 			'explainYourself.codexModel': { type: 'string', default: '', description: 'Codex model for reviews that run in Codex: those that fork or continue a Codex session, and new reviews when explainYourself.newAgent is codex. For example "gpt-6.3-astra". Empty: the model of your Codex config.' },
 			'explainYourself.newAgent': { type: 'string', enum: ['claude', 'codex'], enumDescriptions: ['Claude Code', 'Codex'], default: 'claude', description: 'Agent for reviews that continue no session: a new agent, or no session wrote the changes. Reviews that fork a session run in that session\'s agent, and updates in the review\'s.' },
 			'explainYourself.reviewers': {

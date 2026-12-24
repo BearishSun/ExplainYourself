@@ -122,20 +122,6 @@
 		'<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M7.13 1.5a1 1 0 0 1 1.74 0l6.5 11.5A1 1 0 0 1 14.5 14.5h-13a1 1 0 0 1-.87-1.5zM8 5a.75.75 0 0 0-.75.75v3.5a.75.75 0 0 0 1.5 0v-3.5A.75.75 0 0 0 8 5zm0 7.5a.9.9 0 1 0 0-1.8.9.9 0 0 0 0 1.8z"/></svg>';
 
 	/** "claude-sonnet-5-5" or "claude-opus-4-1-20250805" -> "Sonnet 5.5" / "Opus 4.1"; other names stay as they are. */
-	/** Claude models offered for the review, as [id, name]; an empty id leaves the choice to Claude Code. */
-	const MODELS = [
-		['claude-sonnet-5-5', 'Sonnet 5.5'],
-		['claude-opus-5-5', 'Opus 5.5'],
-		['claude-fable-5-1', 'Fable 5.1'],
-		['claude-haiku-5-5', 'Haiku 5.5'],
-		['', 'Claude Code default']
-	];
-
-	/** Codex models from Codex's model catalog, as [id, name], with the Codex default; empty without the Codex CLI. */
-	function codexModels() {
-		return state?.codex?.installed ? [...(state.codex.models ?? []), ['', 'Codex default']] : [];
-	}
-
 	function modelName(id) {
 		const m = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/.exec(id);
 		if (m) {
@@ -213,66 +199,31 @@
 			stripLabel.innerHTML = `<span>${progress.staged} of ${progress.total} sections reviewed</span><span class="pct">${Math.floor((100 * progress.staged) / progress.total)}%</span>`;
 		}
 
-		// Review options: a ▾ next to the main button opens the model choice and a checklist of the submodules to review.
+		// A ▾ next to the main button opens a checklist of the submodules to review.
 		const subs = s.repo.submodules ?? [];
 		const chosen = subs.filter((m) => m.selected);
 		// One model per agent: a review runs in the agent of the session it continues, with that agent's model.
-		const model = s.model ?? '';
-		const codexModel = s.codexModel ?? '';
-		const codexList = codexModels();
-		const options = (list, value) =>
-			[...list, ...(list.some(([id]) => id === value) ? [] : [[value, modelName(value)]])]
-				.map(([id, name]) => `<option value="${esc(id)}" ${id === value ? 'selected' : ''}>${esc(name)}</option>`)
-				.join('');
-		const disabled = running ? 'disabled' : '';
-		const modelRows = [
-			`<label class="model-row"><span class="muted small">Claude</span>
-				<select data-model="claude" ${disabled} title="Model for reviews that fork or continue a Claude Code session">${options(MODELS, model)}</select></label>`,
-			codexList.length
-				? `<label class="model-row"><span class="muted small">Codex</span>
-				<select data-model="codex" ${disabled} title="Model for reviews that fork or continue a Codex session">${options(codexList, codexModel)}</select></label>`
-				: '',
-			codexList.length && acc.installed
-				? `<label class="model-row"><span class="muted small">New agents</span>
-				<select data-new-agent ${disabled} title="Agent for reviews that continue no session">
-					<option value="claude" ${s.newAgent === 'claude' ? 'selected' : ''}>Claude Code</option>
-					<option value="codex" ${s.newAgent === 'codex' ? 'selected' : ''}>Codex</option>
-				</select></label>`
-				: '',
-			`<label class="model-row"><span class="muted small">Passes</span>
-				<select data-passes-on ${disabled} title="After a new review, the code is checked again, one kind of problem per pass: correctness, architecture, performance, documentation, code style. A new agent runs them, unless a new agent wrote the review: then that one does. Within the review: it checks for the same in the one turn that writes the review, which is cheaper and less thorough">
-					<option value="1" ${s.passesOn ? 'selected' : ''}>After new reviews</option><option value="" ${s.passesOn ? '' : 'selected'}>Within the review</option>
-				</select></label>`,
-			`<label class="model-row"><span class="muted small">Deep check</span>
-				<select data-reviewer-mode ${disabled} title="The deep check starts one new agent per area of the code, which reads its files from scratch: thorough, but several times the cost of the review">
-					${[['off', 'Only when started'], ['newReviews', 'After new reviews'], ['always', 'After reviews and updates']].map(([id, name]) => `<option value="${id}" ${s.reviewerMode === id ? 'selected' : ''}>${name}</option>`).join('')}
-				</select></label>`
-		].join('');
+		const modelLabel = (id, fallback, effort) => `${id ? modelName(id) : fallback}${effort ? ` (${effort})` : ''}`;
 		const modelSummary = [
-			acc.installed ? (model ? modelName(model) : 'Claude Code default model') : '',
-			codexList.length ? (codexModel ? modelName(codexModel) : 'Codex default model') : ''
+			acc.installed ? modelLabel(s.model, 'Claude Code default model', s.effort) : '',
+			codex.installed ? modelLabel(s.codexModel, 'Codex default model', s.codexEffort) : ''
 		]
 			.filter(Boolean)
 			.join(' · ');
-		const arrow = `<button class="arrow ${subsOpen ? 'open' : ''}" data-toggle-subs title="Model, passes${subs.length ? ' and submodules' : ''} for the review">▾</button>`;
+		const arrow = subs.length === 0 ? '' : `<button class="arrow ${subsOpen ? 'open' : ''}" data-toggle-subs title="Submodules to include in the review">▾</button>`;
 		const commit = s.canCommit
 			? `<button class="secondary" data-cmd="explainYourself.commit" title="Commit the staged changes, in every submodule too, with a message the review agent writes in your style">Commit…</button>`
 			: '';
-		const subList = subsOpen
+		const subList = subsOpen && subs.length
 			? `<div class="submodules">
-				${modelRows}
-				${
-					subs.length
-						? `<div class="muted small">Submodules to include in the review:</div>
+				<div class="muted small">Submodules to include in the review:</div>
 				${subs
 					.map(
 						(m) => `<label class="sub ${m.initialized ? '' : 'muted'}" title="${m.initialized ? esc(m.path) : 'Not initialized: run git submodule update --init'}">
 					<input type="checkbox" data-sub="${esc(m.path)}" ${m.selected ? 'checked' : ''} ${!m.initialized || running ? 'disabled' : ''}>
 					<span>${esc(m.path)}</span>${m.changed ? ' <span class="badge">changed</span>' : ''}${m.initialized ? '' : ' <span class="small">(not initialized)</span>'}</label>`
 					)
-					.join('')}`
-						: ''
-				}
+					.join('')}
 			</div>`
 			: `<div class="muted small sub-summary">${esc(modelSummary)}${chosen.length ? ` · includes ${chosen.map((m) => esc(m.path)).join(', ')}` : ''}</div>`;
 
@@ -333,7 +284,7 @@
 			const count = (n) => `${n} finding${n === 1 ? '' : 's'}`;
 			const checks = [...r.passes.map((x) => ({ ...x, kind: 'pass' })), ...r.reviewers.map((x) => ({ ...x, kind: 'reviewer' }))];
 			const spent = (x) => [x.minutes ? `${x.minutes < 1 ? '<1' : Math.round(x.minutes)} min` : '', x.costUsd ? `≈$${x.costUsd.toFixed(2)}` : ''].filter(Boolean).join(', ');
-			const again = `<div class="muted"><a data-cmd="explainYourself.runPasses" title="Run the enabled passes again over the whole change set, in place of what they found before">Run passes</a> · <a data-cmd="explainYourself.runReviewers" title="Start one new agent per area of the code, which reads its files from scratch: thorough, but several times the cost of the review">Run deep check</a> · <a data-cmd="explainYourself.setup" title="Edit the passes and the reviewers">Setup</a></div>`;
+			const again = `<div class="muted"><a data-cmd="explainYourself.runPasses" title="Run the enabled passes again over the whole change set, in place of what they found before">Run passes</a> · <a data-cmd="explainYourself.runReviewers" title="Start one new agent per area of the code, which reads its files from scratch: thorough, but several times the cost of the review">Run deep check</a></div>`;
 			// One line per check: a green check mark when it reported nothing, else the number of its findings on the
 			// color of the worst one. A finding of low severity is yellow here, as green stands for "nothing found".
 			const worst = { low: 'minor', read: 'minor', medium: 'medium', critical: 'critical' };
@@ -355,7 +306,7 @@
 					${again}</div>`;
 			parts.push(`<div class="overview">
 				${r.title ? `<h2 class="review-title">${inline(r.title)}</h2>` : ''}
-				<div class="muted small">${when} by ${src}${r.source.model ? ` using <span title="${esc(r.source.model)}">${esc(modelName(r.source.model))}</span>` : ''}${r.source.costUsd ? ` · ${approxCost ? '≈' : ''}$${r.source.costUsd.toFixed(2)}` : ''} · <a data-cmd="explainYourself.showPrompt" title="Open the last prompt sent to the agent">Prompt</a> · <a data-cmd="explainYourself.setup" title="Edit the rules of the review, its passes, and the reviewers of the deep check">Setup</a></div>
+				<div class="muted small">${when} by ${src}${r.source.model ? ` using <span title="${esc(r.source.model)}">${esc(modelName(r.source.model))}</span>` : ''}${r.source.costUsd ? ` · ${approxCost ? '≈' : ''}$${r.source.costUsd.toFixed(2)}` : ''} · <a data-cmd="explainYourself.showPrompt" title="Open the last prompt sent to the agent">Prompt</a></div>
 				${r.stale.length ? `<details class="stale small"><summary><span class="warn">${r.stale.length === 1 ? '1 file changed' : `${r.stale.length} files changed`} since the review.</span> Update review re-reviews ${r.stale.length === 1 ? 'it' : 'them'}.</summary>${r.stale.map((f) => `<div class="stale-file">${esc(f)}</div>`).join('')}</details>` : ''}
 				${md(r.overview)}
 				${reviewers}
@@ -497,15 +448,6 @@
 				render();
 			})
 		);
-		root.querySelectorAll('[data-model]').forEach((el) =>
-			el.addEventListener('change', (e) => {
-				const select = /** @type {HTMLSelectElement} */ (e.target);
-				run('explainYourself.setModel', select.dataset.model, select.value);
-			})
-		);
-		root.querySelector('[data-new-agent]')?.addEventListener('change', (e) => run('explainYourself.setNewAgent', /** @type {HTMLSelectElement} */ (e.target).value));
-		root.querySelector('[data-reviewer-mode]')?.addEventListener('change', (e) => run('explainYourself.setReviewerMode', /** @type {HTMLSelectElement} */ (e.target).value));
-		root.querySelector('[data-passes-on]')?.addEventListener('change', (e) => run('explainYourself.setToggle', 'passes', !!(/** @type {HTMLSelectElement} */ (e.target).value)));
 		root.querySelectorAll('[data-sub]').forEach((b) =>
 			b.addEventListener('change', () => {
 				const paths = [...root.querySelectorAll('[data-sub]')]

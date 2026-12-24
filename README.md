@@ -37,7 +37,9 @@ For a Perforce workspace, click **Open Perforce Changelist…** in the panel (or
 | `Ctrl+Alt+Z` / `Ctrl+Alt+Y` | Undo / redo the last stage or unstage. |
 | `Ctrl+Alt+O` | Jump to the related section, such as a method's declaration and its definition. |
 
-**Setup** in the panel opens the review setup, where the review rules, the passes and the reviewer agents are edited; what you save is stored in the `.explainyourself` folder of the repository. Settings are under `explainYourself.*`; the most useful are the models: `explainYourself.model` for Claude (default `claude-sonnet-5-5`) and `explainYourself.codexModel` for Codex, also under **▾** next to **Generate review**. A review runs in the agent of the session it continues, with that agent's model.
+The gear in the panel's title bar opens the settings: the model and effort level of Claude and Codex, when the passes and the deep check run, and display options. The review rules, the passes and the reviewer agents are edited there too; those are stored in the `.explainyourself` folder of the repository. A review runs in the agent of the session it continues, with that agent's model.
+
+A coding session can start a review of its own changes, fix what it finds and update it: install the `explain-yourself` skill from the settings, then ask Claude Code or Codex to "perform a review, apply meaningful fixes, then update the review". The review shows in VS Code as usual.
 
 The [guide](docs/GUIDE.md) describes every feature in detail: review rules, submodules, how sections follow later edits, where the context comes from, all settings, development and publishing.
 

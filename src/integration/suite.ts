@@ -214,16 +214,29 @@ export async function run(): Promise<void> {
 		);
 		check(reviewButtons.includes('Commit…') && stageButtons(reviewButtons) === 5, `the panel lists every section and offers the commit (${JSON.stringify(reviewButtons)})`);
 
-		// The setup screen opens as an editor tab, on the page asked for, and reads the repository's config.
-		const setupTab = () => vscode.window.tabGroups.all.flatMap((g) => g.tabs).find((t) => t.label === 'Review setup');
+		// A review that another process writes shows as running, and stops showing when it is over.
+		const runFile = path.join(state.repo!.gitDir, 'explainyourself', 'run.json');
+		fs.writeFileSync(runFile, JSON.stringify({ pid: process.ppid, at: Date.now(), followUp: true, log: [{ kind: 'status', message: 'Pass 1 of 5' }] }));
+		await waitFor(() => state.externalRun, 'outside run', 8000).catch(() => undefined);
+		check(state.externalRun?.log[0].message === 'Pass 1 of 5', 'a review started outside VS Code shows its progress');
+		fs.rmSync(runFile);
+		await waitFor(() => !state.externalRun, 'outside run over', 8000).catch(() => undefined);
+		check(!state.externalRun, 'and stops showing when it is over');
+
+		// The settings screen opens as an editor tab, on the page asked for, and reads the repository's config.
+		const setupTab = () => vscode.window.tabGroups.all.flatMap((g) => g.tabs).find((t) => t.label === 'ExplainYourself Settings');
 		await vscode.commands.executeCommand('explainYourself.editReviewRules');
-		check(!!(await waitFor(setupTab, 'setup tab', 5000).catch(() => undefined)), 'the review setup opens in a tab');
+		check(!!(await waitFor(setupTab, 'setup tab', 5000).catch(() => undefined)), 'the settings screen opens in a tab');
 		const setupMessages = await waitFor(() => (api.setupPanel.posted.length > 0 ? api.setupPanel.posted : undefined), 'setup state', 5000).catch(() => api.setupPanel.posted);
 		const setupState = setupMessages[setupMessages.length - 1];
 		check(
 			setupState?.select === 'rules' && setupState.state.passes.length === 5 && setupState.state.repos.length === 1,
 			`the setup shows the rules, the passes and the reviewers (${JSON.stringify(setupState && { select: setupState.select, passes: setupState.state.passes.length })})`
 		);
+		// The gear opens the same tab. Without a CLI, the built-in list of Claude models is offered.
+		await vscode.commands.executeCommand('explainYourself.settings', 'display');
+		const settings = await waitFor(() => api.setupPanel.posted.find((p) => p.select === 'display'), 'settings state', 5000).catch(() => undefined);
+		check((settings?.state.agents.models.claude.length ?? 0) > 0 && settings?.state.toggles.length === 2, 'the settings screen lists the Claude models and the display settings');
 		const tab = setupTab();
 		if (tab) {
 			await vscode.window.tabGroups.close(tab);

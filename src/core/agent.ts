@@ -22,10 +22,21 @@ export interface AgentPaths {
 
 export const AGENT_NAMES: Record<AgentKind, string> = { claude: 'Claude Code', codex: 'Codex' };
 
-/** The model each agent runs; undefined leaves the choice to the agent's own configuration. */
+/** The model and effort level each agent runs with; undefined leaves the choice to the agent's own configuration. */
 export interface AgentModels {
 	claude?: string;
 	codex?: string;
+	effort?: Partial<Record<AgentKind, string>>;
+	/** Effort of the agents started without a coding session, where it differs. */
+	newEffort?: Partial<Record<AgentKind, string>>;
+}
+
+/**
+ * The effort level for a run. `isNew`: the agent was started without a coding session. That goes for its later
+ * turns too: a session keeps the effort it began with.
+ */
+export function effortOf(models: AgentModels, agent: AgentKind, isNew: boolean): string | undefined {
+	return (isNew ? models.newEffort?.[agent] : undefined) ?? models.effort?.[agent];
 }
 
 /** The agent that runs a model: Codex for OpenAI models, Claude Code for the rest and for the Claude Code default (empty). */
@@ -44,6 +55,15 @@ export function isMissingSession(e: unknown): boolean {
 	return /No conversation found|no rollout found/i.test(e instanceof Error ? e.message : String(e));
 }
 
+/** A session of a review agent to continue. */
+export interface ReviewSession {
+	id: string;
+	cwd: string;
+	agent: AgentKind;
+	/** It began as a new agent, not as a fork of a coding session. */
+	isNew: boolean;
+}
+
 export interface AgentOptions {
 	agent: AgentKind;
 	paths: AgentPaths;
@@ -52,6 +72,7 @@ export interface AgentOptions {
 	repoRoot: string;
 	prompt: string;
 	model?: string;
+	effort?: string;
 	/** Resume this session, so the agent inherits its conversation. */
 	resumeSessionId?: string;
 	/** Resume into a copy of the session instead of continuing it. */
@@ -235,6 +256,35 @@ export function runAgent(options: AgentOptions): AgentRun {
 	return options.agent === 'codex' ? runCodex(file, options) : runClaude(file, options);
 }
 
+/**
+ * What a coding session tells the commands it runs about itself. A review started from a session is not part of
+ * it: with these, the agent would take itself for a child of the session, or take over its effort level.
+ */
+const SESSION_ENV = [
+	'CLAUDECODE',
+	'CLAUDE_EFFORT',
+	'CLAUDE_PID',
+	...['CHILD_NOTES_DIR', 'CHILD_SESSION', 'EFFORT_LEVEL', 'ENTRYPOINT', 'HOST_SESSION_ID', 'MESSAGING_SOCKET', 'MESSAGING_TOKEN', 'REPORT_FINDINGS', 'SESSION_ATTENDED', 'SESSION_ID', 'SIMPLE'].map((n) => `CLAUDE_CODE_${n}`),
+	'CODEX_SESSION_ID',
+	'CODEX_THREAD_ID',
+	'CODEX_TOOL_CALL_ID',
+	'CODEX_SANDBOX_NETWORK_DISABLED'
+];
+
+/**
+ * The coding session this process was started from, as its agent tells the commands it runs. With `agent`, only a
+ * session of that agent: one agent started from the other passes on the id of a session that is not its own.
+ */
+export function callingSession(env: NodeJS.ProcessEnv = process.env, agent?: AgentKind): string | undefined {
+	return (agent !== 'codex' && env.CLAUDE_CODE_SESSION_ID) || (agent !== 'claude' && env.CODEX_THREAD_ID) || undefined;
+}
+
+export function agentEnv(extra?: Record<string, string>, env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+	// A process inside VS Code has no session of its own to hide; what is set there, the user set.
+	const own = callingSession(env) ? Object.fromEntries(Object.entries(env).filter(([k]) => !SESSION_ENV.includes(k))) : env;
+	return { ...own, ...extra };
+}
+
 /** Launches `claude -p`. */
 function runClaude(file: string, options: AgentOptions): AgentRun {
 	const codexSessions = codexSessionsDir();
@@ -260,6 +310,9 @@ function runClaude(file: string, options: AgentOptions): AgentRun {
 	if (options.model) {
 		args.push('--model', options.model);
 	}
+	if (options.effort) {
+		args.push('--effort', options.effort);
+	}
 	// Sessions persist so that later review updates can resume them.
 	if (options.resumeSessionId) {
 		args.push('--resume', options.resumeSessionId);
@@ -271,7 +324,7 @@ function runClaude(file: string, options: AgentOptions): AgentRun {
 		args.push('--name', REVIEW_SESSION_NAME);
 	}
 
-	const env: NodeJS.ProcessEnv = { ...process.env, ...options.env };
+	const env = agentEnv(options.env);
 	if (options.configDir) {
 		env.CLAUDE_CONFIG_DIR = options.configDir;
 	}
@@ -331,8 +384,8 @@ function runCodex(file: string, options: AgentOptions): AgentRun {
 	const schemaFile = path.join(os.tmpdir(), `explainyourself-schema-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.json`);
 	const spec = (async (): Promise<ProcessSpec> => {
 		await fs.writeFile(schemaFile, JSON.stringify(strictSchema(options.schema ?? OUTPUT_SCHEMA)));
-		const args = await codexRunArgs(file, options.cwd, { model: options.model, resumeSessionId: options.resumeSessionId, fork: options.fork, schemaFile });
-		return { name: 'Codex', file, args, cwd: options.cwd, env: { ...process.env, ...options.env }, prompt: options.prompt };
+		const args = await codexRunArgs(file, options.cwd, { model: options.model, effort: options.effort, resumeSessionId: options.resumeSessionId, fork: options.fork, schemaFile });
+		return { name: 'Codex', file, args, cwd: options.cwd, env: agentEnv(options.env), prompt: options.prompt };
 	})();
 	const finish = (code: number | null, stderr: string): AgentResult => {
 		if (stream.error === undefined && stream.answer === undefined) {

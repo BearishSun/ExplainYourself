@@ -1,4 +1,5 @@
 import * as assert from 'assert';
+import { AgentModels } from '../core/agent';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -359,7 +360,7 @@ process.stdin.on('end', () => {
 	const fork = args.includes('--fork-session');
 	const session = resume && !fork ? resume : 'session-' + (calls + 1);
 	const pass = /looks for one kind of problem only: ([^.]+)\\./.exec(prompt);
-	fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ resume, fork, session, pass: pass ? pass[1] : null, reads: prompt.includes('Read the review file and the annotated diff completely') }) + '\\n');
+	fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ resume, fork, session, effort: args.includes('--effort') ? args[args.indexOf('--effort') + 1] : null, pass: pass ? pass[1] : null, reads: prompt.includes('Read the review file and the annotated diff completely') }) + '\\n');
 	const output = pass
 		? { summary: 'Nothing found.', findings: [] }
 		: { title: 'T', overview: 'O', categories: [{ title: 'C', oldBehavior: 'o', newBehavior: 'n', sections: [{ file: 'a.ts', title: 'A', summary: 'S', newStart: 1, newEnd: 2 }] }] };
@@ -377,7 +378,7 @@ process.stdin.on('end', () => {
 	process.env.CLAUDE_CONFIG_DIR = folder();
 	process.env.CODEX_HOME = folder();
 
-	const run = async (source: GenerateSource) => {
+	const run = async (source: GenerateSource, models: AgentModels = {}) => {
 		const dir = folder({ 'a.ts': 'const a = 1;\nconst b = 2;\n' });
 		const git = (...a: string[]) => execFileSync('git', a, { cwd: dir, encoding: 'utf8' });
 		git('init', '-q');
@@ -387,26 +388,28 @@ process.stdin.on('end', () => {
 		const session = { agent: 'claude' as const, sessionId: 'coding', cwd: dir, transcript: '', title: 'Coding', lastActive: new Date(), editedFiles: {}, writtenLines: 0, lastEdit: null, mentionsChange: false };
 		const { review: written, warnings } = await generateReview(repo, {
 			paths: { claude },
-			models: {},
+			models,
 			newAgent: 'claude',
 			source: source.kind === 'session' ? { kind: 'session', session } : source,
 			sessionMaxAgeDays: 1,
 			onProgress: () => undefined
 		});
-		const calls = fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as { resume: string | null; fork: boolean; session: string; pass: string | null; reads: boolean });
+		const calls = fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as { resume: string | null; fork: boolean; session: string; effort: string | null; pass: string | null; reads: boolean });
 		return { repo, written, warnings, calls };
 	};
 	const names = ['Correctness', 'Architecture and API design', 'Performance', 'Documentation', 'Code style'];
 
 	// A fork of the coding session writes the review. One new agent runs all passes: it reads the review and the
 	// diff for the first, and its session continues for the rest. The fork stays the session of the review.
-	const forked = await run({ kind: 'session', session: undefined as never });
+	const forked = await run({ kind: 'session', session: undefined as never }, { effort: { claude: 'high' }, newEffort: { claude: 'medium' } });
 	assert.deepStrictEqual(forked.warnings, []);
-	assert.deepStrictEqual(forked.calls[0], { resume: 'coding', fork: true, session: 'session-1', pass: null, reads: false });
+	assert.deepStrictEqual(forked.calls[0], { resume: 'coding', fork: true, session: 'session-1', effort: 'high', pass: null, reads: false });
 	assert.deepStrictEqual(forked.calls.slice(1).map((c) => [c.pass, c.resume, c.session, c.reads]), [
 		[names[0], null, 'session-2', true],
 		...names.slice(1).map((n) => [n, 'session-2', 'session-2', false])
 	]);
+	// The fork has the effort of its agent, the new agent that of new agents.
+	assert.ok(forked.calls.slice(1).every((c) => c.effort === 'medium'));
 	assert.deepStrictEqual([forked.written.source.kind, forked.written.source.reviewSessionId], ['session', 'session-1']);
 	assert.deepStrictEqual(forked.written.passes!.map((p) => [p.name, p.findings, p.sessionId]), names.map((n) => [n, 0, 'session-2']));
 
@@ -417,8 +420,9 @@ process.stdin.on('end', () => {
 	assert.deepStrictEqual(again.map((c) => [c.pass, c.resume, c.session, c.reads]), [['Performance', null, 'session-1', true], ['Documentation', 'session-1', 'session-1', false]]);
 
 	// A new agent writes the review, and runs the passes as further turns of its session.
-	const fresh = await run({ kind: 'fresh' });
-	assert.deepStrictEqual(fresh.calls[0], { resume: null, fork: false, session: 'session-1', pass: null, reads: false });
+	const fresh = await run({ kind: 'fresh' }, { effort: { claude: 'high' }, newEffort: { claude: 'medium' } });
+	assert.deepStrictEqual(fresh.calls[0], { resume: null, fork: false, session: 'session-1', effort: 'medium', pass: null, reads: false });
+	assert.ok(fresh.calls.every((c) => c.effort === 'medium'));
 	assert.deepStrictEqual(fresh.calls.slice(1).map((c) => [c.pass, c.resume, c.session, c.reads]), names.map((n) => [n, 'session-1', 'session-1', false]));
 	assert.deepStrictEqual([fresh.written.source.kind, fresh.written.source.reviewSessionId], ['fresh', 'session-1']);
 });

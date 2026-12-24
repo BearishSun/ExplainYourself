@@ -14,6 +14,8 @@ export interface ReviewGuidance {
 	scrutiny?: ReadonlyMap<string, Scrutiny>;
 	/** Where to find the notes on the areas of the code that have changed files: the instructions of their reviewers. */
 	areaNotes?: string;
+	/** What the session or person that asked for the review passes on to the reviewer. */
+	message?: string;
 }
 
 /** Rules used when neither the repository nor the user has a rules file: correctness and what applies to all code. */

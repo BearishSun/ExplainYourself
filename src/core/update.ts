@@ -2,6 +2,7 @@ import { promises as fs } from 'fs';
 import { LineMap, lines } from './anchors';
 import { ChangeSet, renderHunks } from './changes';
 import { LineRange } from './diff';
+import { renderFindings } from './findings';
 import { UpdatedFile } from './prompt';
 import { DELETED, loadSnapshot, Review, ReviewSection } from './review';
 import { hunksInRanges } from './stager';
@@ -211,5 +212,5 @@ export function renderUpdate(plan: UpdatePlan, changes: ChangeSet): string {
 		}
 		out.push('');
 	}
-	return out.join('\n');
+	return `${out.join('\n')}\n${renderFindings(plan.base)}`;
 }

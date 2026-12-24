@@ -222,6 +222,18 @@ const CONCERNS_SCHEMA = {
 	}
 } as const;
 
+/** Findings in an update also say which check they belong to, so that its count stays right. */
+const UPDATE_CONCERNS_SCHEMA = {
+	...CONCERNS_SCHEMA,
+	items: {
+		...CONCERNS_SCHEMA.items,
+		properties: {
+			...CONCERNS_SCHEMA.items.properties,
+			check: { type: 'string', description: 'Id of the pass whose kind of problem this is, such as "pass:correctness", as the edits file lists the checks. Omit when it belongs to none.' }
+		}
+	}
+} as const;
+
 const SECTION_SCHEMA = {
 	type: 'object',
 	additionalProperties: false,
@@ -271,7 +283,8 @@ const UPDATE_SECTION_SCHEMA = {
 			type: 'string',
 			description: 'Id of the section this one should precede in its category. Omit to keep the place of an existing section, or to put a new one after the sections of the same file.'
 		},
-		...SECTION_SCHEMA.properties
+		...SECTION_SCHEMA.properties,
+		concerns: { ...UPDATE_CONCERNS_SCHEMA, description: 'All of your findings about the section after the update, most important first. Omit to keep the current ones; give an empty list to remove them.' }
 	}
 } as const;
 
@@ -318,8 +331,22 @@ export const UPDATE_SCHEMA = {
 					title: { type: 'string', description: 'Omit to keep the current title.' },
 					oldBehavior: { type: 'string', description: 'Omit to keep the current text.' },
 					newBehavior: { type: 'string', description: 'Omit to keep the current text.' },
-					concerns: { ...CONCERNS_SCHEMA, description: 'All of your findings about the category after the update. Omit to keep the current ones; give an empty list to remove them.' },
+					concerns: { ...UPDATE_CONCERNS_SCHEMA, description: 'All of your findings about the category after the update. Omit to keep the current ones; give an empty list to remove them.' },
 					sections: { type: 'array', items: UPDATE_SECTION_SCHEMA }
+				}
+			}
+		},
+		resolved: { type: 'array', items: { type: 'string' }, description: 'Ids of the open findings that no longer hold, as the edits file gives them, such as "c2s1.1". They are removed.' },
+		checks: {
+			type: 'array',
+			description: 'New verdicts of the checks whose verdict no longer describes the code.',
+			items: {
+				type: 'object',
+				additionalProperties: false,
+				required: ['id', 'summary'],
+				properties: {
+					id: { type: 'string', description: 'Id of the check, as the edits file lists it.' },
+					summary: { type: 'string', description: 'One or two sentences on the code as it is now, for the human reviewer. Do not tell the history.' }
 				}
 			}
 		}
@@ -378,10 +405,17 @@ export function isReadTag(tag: string): boolean {
 
 /**
  * The findings an agent gives for an item in an update, with the findings of reviewer agents, which it does not
- * own, kept. The findings of its passes are its own.
+ * own, kept. The findings of its passes are its own: each names its pass, or is one that a pass reported before.
  */
-function ownConcerns(raw: unknown, previous: readonly Concern[] | undefined): Concern[] | undefined {
-	const result = [...(concerns(raw, true) ?? []), ...(previous ?? []).filter((c) => !!c.source && !isPassSource(c.source))];
+function ownConcerns(raw: unknown, previous: readonly Concern[] | undefined, passes: ReadonlySet<string>): Concern[] | undefined {
+	const own = (Array.isArray(raw) ? raw : [raw]).flatMap((item) =>
+		(concerns(typeof item === 'string' ? item : [item], true) ?? []).map((c): Concern => {
+			const check = str(record(item).check);
+			const source = passes.has(check) ? check : previous?.find((p) => isPassSource(p.source) && p.text === c.text)?.source;
+			return source ? { ...c, source } : c;
+		})
+	);
+	const result = [...own, ...(previous ?? []).filter((c) => !!c.source && !isPassSource(c.source))];
 	return result.length > 0 ? bySeverity(result) : undefined;
 }
 
@@ -637,6 +671,7 @@ export async function mergeUpdate(base: Review, raw: unknown, wholeFiles: Readon
 	let nextCategory = Math.max(0, ...categories.map((c) => parseInt(c.id.substring(1), 10) || 0)) + 1;
 	const ids = new Set(categories.flatMap((c) => c.sections.map((s) => s.id)));
 	const mentioned = new Set<string>();
+	const passes = new Set((base.passes ?? []).map((p) => passSource(p.id)));
 
 	const newId = (c: ReviewCategory): string => {
 		let n = 1;
@@ -700,7 +735,7 @@ export async function mergeUpdate(base: Review, raw: unknown, wholeFiles: Readon
 		target.oldBehavior = str(rc.oldBehavior) || target.oldBehavior;
 		target.newBehavior = str(rc.newBehavior) || target.newBehavior;
 		if (rc.concerns !== undefined && rc.concerns !== null) {
-			target.concerns = ownConcerns(rc.concerns, target.concerns);
+			target.concerns = ownConcerns(rc.concerns, target.concerns, passes);
 		}
 
 		const rawSections = Array.isArray(rc.sections) ? rc.sections : [];
@@ -724,7 +759,7 @@ export async function mergeUpdate(base: Review, raw: unknown, wholeFiles: Readon
 				const old = found.category.sections[found.index];
 				const fields = Object.fromEntries(Object.entries(rs).filter(([k, v]) => v !== undefined && v !== null && k !== 'id' && k !== 'before' && k !== 'remove' && k !== 'file'));
 				if ('concerns' in fields) {
-					fields.concerns = ownConcerns(fields.concerns, old.concerns);
+					fields.concerns = ownConcerns(fields.concerns, old.concerns, passes);
 				}
 				const section = await parseSection({ ...asRaw(old), ...fields }, label, ctx, errors, warnings);
 				mentioned.add(sid);
@@ -743,7 +778,7 @@ export async function mergeUpdate(base: Review, raw: unknown, wholeFiles: Readon
 
 			const section = await parseSection(rs, label, ctx, errors, warnings);
 			if (section) {
-				const added: ReviewSection = { ...section, concerns: concerns(rs.concerns, true), id: newId(target) };
+				const added: ReviewSection = { ...section, concerns: ownConcerns(rs.concerns ?? [], undefined, passes), id: newId(target) };
 				mentioned.add(added.id);
 				place(target, added, str(rs.before));
 			}

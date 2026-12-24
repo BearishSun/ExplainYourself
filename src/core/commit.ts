@@ -1,4 +1,4 @@
-import { AgentKind, AgentModels, AgentPaths, AgentProgress, AgentRun, availableAgent, isMissingSession, runAgent } from './agent';
+import { AgentKind, AgentModels, AgentPaths, AgentProgress, AgentRun, availableAgent, effortOf, isMissingSession, ReviewSession, runAgent } from './agent';
 import { git, gitText } from './exec';
 import { isStaged, isUnstaged, parseStatus } from './status';
 import { AgentSetup } from './vcs';
@@ -285,7 +285,7 @@ export interface CommitMessageOptions {
 	newAgent: AgentKind;
 	repoRoot: string;
 	/** The review session to continue, when it still exists; otherwise a new agent reads the staged changes. */
-	session?: { id: string; cwd: string; agent: AgentKind };
+	session?: ReviewSession;
 	agent?: AgentSetup;
 	onProgress?: (p: AgentProgress) => void;
 	onStart?: (run: AgentRun) => void;
@@ -313,6 +313,7 @@ export async function suggestCommitMessage(request: CommitMessageRequest, option
 			repoRoot: options.repoRoot,
 			prompt: buildCommitPrompt(request, resume),
 			model: options.models[kind],
+			effort: effortOf(options.models, kind, !resume || session!.isNew),
 			resumeSessionId: resume ? session!.id : undefined,
 			schema: COMMIT_MESSAGE_SCHEMA,
 			...options.agent,

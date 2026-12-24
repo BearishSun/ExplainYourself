@@ -10,7 +10,8 @@ import { changedLines, deriveOldRange, findCoverage, sectionStatus, SectionStatu
 import { focusFirst, FocusReason, focusSections } from '../core/focus';
 import { loadReviewerConfig, ReviewerConfig } from '../core/reviewers';
 import { FileDiff, LineRange } from '../core/diff';
-import { generateReview, GenerateOptions, GenerateSource, ReviewerMode } from '../core/generate';
+import { currentRun, requestCancel, RUN_FILE, RunInfo } from '../core/runs';
+import { GenerateOptions, GenerateSource, ReviewerMode, runReview } from '../core/generate';
 import { migrateRepositoryData } from '../core/legacy';
 import { P4Base, P4Shadow } from '../core/p4shadow';
 import { sessionCacheDir, warmSessionDigests } from '../core/sessions';
@@ -48,6 +49,9 @@ export class AppState implements vscode.Disposable {
 	/** Files changed on disk since the review was generated, outside of tracked editor edits. */
 	staleFiles = new Set<string>();
 	generation?: GenerationState;
+	/** A review that another process writes: the command line, for a coding session, or another window. */
+	externalRun?: RunInfo;
+	private externalTimer?: NodeJS.Timeout;
 	/** Messages of the last sync of an open Perforce changelist. */
 	p4Warnings: string[] = [];
 	/** Reviewers and scrutiny of the open repository, as of the last time the review was loaded. */
@@ -184,6 +188,13 @@ export class AppState implements vscode.Disposable {
 		reviewWatcher.onDidDelete(onReview);
 		this.repoDisposables.push(reviewWatcher);
 
+		const runWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(reviewDir(repo.gitDir)), RUN_FILE));
+		runWatcher.onDidChange(() => this.checkExternalRun());
+		runWatcher.onDidCreate(() => this.checkExternalRun());
+		runWatcher.onDidDelete(() => this.checkExternalRun());
+		this.repoDisposables.push(runWatcher, { dispose: () => clearTimeout(this.externalTimer) });
+		this.checkExternalRun();
+
 		if (repo.p4) {
 			// Files join and leave a changelist on the server, which no file event reports.
 			const seconds = Math.max(5, config().get<number>('p4RefreshSeconds', 30));
@@ -262,6 +273,20 @@ export class AppState implements vscode.Disposable {
 		this.refreshTimer = setTimeout(() => {
 			this.repo?.refresh().catch((e) => log(`Refresh failed: ${e}`));
 		}, 120);
+	}
+
+	/** Follows a review that another process writes. One whose process died leaves its file behind, so look again later. */
+	private checkExternalRun(): void {
+		clearTimeout(this.externalTimer);
+		const run = this.repo && currentRun(this.repo.gitDir);
+		const before = this.externalRun;
+		this.externalRun = run && run.pid !== process.pid ? run : undefined;
+		if (this.externalRun) {
+			this.externalTimer = setTimeout(() => this.checkExternalRun(), 30000);
+		}
+		if (this.externalRun || before) {
+			this.generationEmitter.fire();
+		}
 	}
 
 	private scheduleReviewReload(): void {
@@ -577,7 +602,7 @@ export class AppState implements vscode.Disposable {
 		this.generation = state;
 		this.generationEmitter.fire();
 		try {
-			const result = await generateReview(repo, {
+			const result = await runReview(repo, {
 				paths,
 				models: agentModels(),
 				newAgent: newAgent(),
@@ -617,6 +642,10 @@ export class AppState implements vscode.Disposable {
 	}
 
 	cancelGeneration(): void {
+		if (this.repo && this.externalRun) {
+			requestCancel(this.repo.gitDir);
+			return;
+		}
 		this.generation?.run?.cancel();
 	}
 }

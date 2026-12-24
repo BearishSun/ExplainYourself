@@ -3,7 +3,7 @@ import * as vscode from 'vscode';
 import { LineRange } from '../core/diff';
 import { focusFirst, isApiSection } from '../core/focus';
 import { bySeverity, Concern, findingsOf, findingSources, levelOf, maxLevel, passSource, ReviewSection } from '../core/review';
-import { ClaudeAccount, codexWho, newAgent } from './claude';
+import { ClaudeAccount, codexWho } from './claude';
 import { AppState } from './state';
 import { config, log } from './util';
 
@@ -164,7 +164,8 @@ export class ReviewView implements vscode.WebviewViewProvider {
 		});
 
 
-		const g = s.generation;
+		const own = s.generation;
+		const g = s.externalRun && (!own || own.done) ? { ...s.externalRun, done: false, error: undefined } : own;
 		this.view.webview.postMessage({
 			type: 'state',
 			state: {
@@ -193,12 +194,11 @@ export class ReviewView implements vscode.WebviewViewProvider {
 						}
 					: null,
 				account: this.account.status,
-				codex: { ...this.account.codex, who: codexWho(this.account.codex), models: this.account.codexModels },
-				newAgent: newAgent(),
+				codex: { ...this.account.codex, who: codexWho(this.account.codex), models: this.account.models.codex.map((m) => [m.id, m.name]) },
 				model: config().get<string>('model', 'claude-sonnet-5-5'),
 				codexModel: config().get<string>('codexModel', ''),
-				reviewerMode: config().get<string>('reviewers', 'off'),
-				passesOn: config().get<boolean>('passes', true),
+				effort: config().get<string>('effort', ''),
+				codexEffort: config().get<string>('codexEffort', ''),
 
 				canCommit: !!repo && !repo.p4,
 				focus: { percent: config().get<number>('spotCheckPercent', 8) },

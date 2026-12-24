@@ -72,6 +72,7 @@ test('codexArgs: read-only, no MCP servers or outside features, the prompt on st
 	assert.ok(fresh.join(' ').includes('--output-schema schema.json'));
 	assert.deepStrictEqual(fresh.slice(-3), ['-m', 'gpt-6-luna', '-']);
 
+	assert.ok(codexArgs({ ...base, effort: 'high' }).join(' ').includes('-c model_reasoning_effort=high'));
 	assert.deepStrictEqual(codexArgs({ ...base, resumeSessionId: 'abc', fork: true }).slice(0, 3), ['exec', 'fork', 'abc']);
 	assert.deepStrictEqual(codexArgs({ ...base, resumeSessionId: 'abc' }).slice(0, 3), ['exec', 'resume', 'abc']);
 	// The Codex default leaves the model to Codex.
@@ -116,17 +117,17 @@ test('codexModels: the models Codex lists, in its order, from the CLI or else it
 	const models = [
 		{ slug: 'gpt-b', display_name: 'GPT B', visibility: 'list', priority: 2 },
 		{ slug: 'gpt-hidden', display_name: 'Hidden', visibility: 'hide', priority: 0 },
-		{ slug: 'gpt-a', display_name: 'GPT A', visibility: 'list', priority: 1 }
+		{ slug: 'gpt-a', display_name: 'GPT A', visibility: 'list', priority: 1, supported_reasoning_levels: [{ effort: 'low' }, { effort: 'high' }] }
 	];
 	fs.writeFileSync(path.join(home, 'models_cache.json'), JSON.stringify({ models }));
 	assert.deepStrictEqual(catalogModels(JSON.stringify({ models })), [
-		['gpt-a', 'GPT A'],
-		['gpt-b', 'GPT B']
+		{ id: 'gpt-a', name: 'GPT A', efforts: ['low', 'high'] },
+		{ id: 'gpt-b', name: 'GPT B', efforts: [] }
 	]);
 	// Without a CLI to ask, the cache.
 	assert.deepStrictEqual(await codexModels(undefined, home), [
-		['gpt-a', 'GPT A'],
-		['gpt-b', 'GPT B']
+		{ id: 'gpt-a', name: 'GPT A', efforts: ['low', 'high'] },
+		{ id: 'gpt-b', name: 'GPT B', efforts: [] }
 	]);
 	assert.deepStrictEqual(await codexModels(undefined, path.join(home, 'missing')), []);
 });

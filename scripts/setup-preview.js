@@ -1,15 +1,17 @@
-// Renders the review setup screen outside VS Code, for visual checks in a headless browser. The state comes
+// Renders the settings screen outside VS Code, for visual checks in a headless browser. The state comes
 // from a real repository when one is given, read with the same code the extension uses.
 // Usage: node scripts/setup-preview.js <out.html> [repository] [page] [submodule ...]
-//   page: "overview", "rules", "part:sections", "pass:correctness", "pass:+", "areas:", "reviewer:|<id>", "reviewer:|+"
+//   page: "general", "display", "rules", "pass:correctness", "pass:+", "areas:", "reviewer:|<id>", "reviewer:|+"
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { loadSetup, loadReviewerSetup } = require('../out/core/setup');
+const { claudeModels } = require('../out/core/models');
+const { codexModels, findCodex } = require('../out/core/codex');
 const { PASS_TEMPLATE } = require('../out/core/passes');
 const { REVIEWER_INSTRUCTIONS_TEMPLATE } = require('../out/core/reviewers');
 
-const [out, repoArg, page = 'overview', ...submodules] = process.argv.slice(2);
+const [out, repoArg, page = 'general', ...submodules] = process.argv.slice(2);
 
 async function main() {
 	const root = repoArg && repoArg !== '-' ? path.resolve(repoArg) : fs.mkdtempSync(path.join(os.tmpdir(), 'explainyourself-setup-'));
@@ -21,7 +23,9 @@ async function main() {
 		root: path.basename(root),
 		...(await loadSetup(root)),
 		repos,
-		settings: { passes: true, reviewers: 'off' },
+		settings: { model: 'claude-opus-5-5', effort: '', codexModel: 'gpt-6.3-astra', codexEffort: 'high', newAgent: 'claude', newAgentEffort: 'medium', passes: true, reviewers: 'off' },
+		agents: { installed: { claude: true, codex: true }, skills: { claude: true, codex: false }, models: { claude: await claudeModels('claude'), codex: await codexModels(await findCodex()) } },
+		toggles: [{ group: 'Diffs', items: [{ key: 'showSummaries', name: 'Summaries in diffs', detail: 'Section summaries as comments above each section.', on: true }, { key: 'plainCompare', name: 'Plain Old ↔ New', detail: 'No highlights, summaries or buttons in the old/new comparison.', on: false }] }],
 		templates: { pass: PASS_TEMPLATE, reviewer: REVIEWER_INSTRUCTIONS_TEMPLATE },
 		hasReview: true
 	};

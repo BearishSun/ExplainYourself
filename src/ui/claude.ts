@@ -5,6 +5,8 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { AGENT_NAMES, AgentKind, agentForModel, AgentModels, AgentPaths } from '../core/agent';
 import { CODEX_DEFAULT_MODEL, codexAccount, codexModels, findCodex } from '../core/codex';
+import { CliSettings } from '../core/cliSettings';
+import { claudeModels, FALLBACK_CLAUDE_MODELS, ModelChoice } from '../core/models';
 import { claudeConfigDir, claudeProfileName } from '../core/sessions';
 import { config, log } from './util';
 
@@ -138,9 +140,32 @@ export async function codexStatus(codexPath: string | undefined): Promise<CodexS
 	return { installed: true, loggedIn: true, detail: status.text || undefined, ...codexAccount() };
 }
 
-/** The model setting of each agent; empty settings leave the choice to the agent. */
+/** The model and effort settings of each agent; empty settings leave the choice to the agent. */
 export function agentModels(): AgentModels {
-	return { claude: config().get<string>('model', 'claude-sonnet-5-5') || undefined, codex: config().get<string>('codexModel', '') || undefined };
+	const setting = (key: string, fallback = '') => config().get<string>(key, fallback) || undefined;
+	return {
+		claude: setting('model', 'claude-sonnet-5-5'),
+		codex: setting('codexModel'),
+		effort: { claude: setting('effort'), codex: setting('codexEffort') },
+		// Chosen from the levels of the agent for new reviews; the other agent may not have that level.
+		newEffort: { [newAgent()]: setting('newAgentEffort') }
+	};
+}
+
+/** The settings for reviews that are started outside VS Code. */
+export function cliSettings(paths: AgentPaths): CliSettings {
+	return {
+		paths,
+		models: agentModels(),
+		newAgent: newAgent(),
+		passes: config().get<boolean>('passes', true),
+		reviewers: config().get<CliSettings['reviewers']>('reviewers', 'off'),
+		sessionSearchDays: config().get<number>('sessionSearchDays', 14),
+		diffAlgorithm: config().get<string>('diffAlgorithm', 'histogram'),
+		gitPath: config().get<string>('gitPath', ''),
+		p4Path: config().get<string>('p4Path', ''),
+		p4Client: config().get<string>('p4Client', '')
+	};
 }
 
 /** The agent for reviews that continue no session. */
@@ -184,9 +209,10 @@ export class ClaudeAccount implements vscode.Disposable {
 	claudePath: string | undefined;
 	codex: CodexStatus = { installed: false, loggedIn: false };
 	codexPath: string | undefined;
-	/** Models Codex offers, as [id, display name]; empty without the Codex CLI. */
-	codexModels: [string, string][] = [];
-	private codexModelsFor: string | undefined;
+	/** Models each agent offers, as its CLI last told; without the Codex CLI, none for Codex. */
+	models: Record<AgentKind, ModelChoice[]> = { claude: FALLBACK_CLAUDE_MODELS, codex: [] };
+	/** What the models were read with and when. */
+	private modelsRead = { from: '', at: 0 };
 	private readonly emitter = new vscode.EventEmitter<void>();
 	readonly onDidChange = this.emitter.event;
 	private refreshes = 0;
@@ -237,11 +263,6 @@ export class ClaudeAccount implements vscode.Disposable {
 			resolveClaudePath().then(async (p) => ({ path: p, status: await authStatus(p, this.configDir) })),
 			resolveCodexPath().then(async (p) => ({ path: p, status: await codexStatus(p) }))
 		]);
-		// The model list once per CLI: rendering the catalog takes about a second.
-		if (codex.path !== this.codexModelsFor) {
-			this.codexModelsFor = codex.path;
-			this.codexModels = codex.status.installed ? await codexModels(codex.path) : [];
-		}
 		if (refresh !== this.refreshes) {
 			return;
 		}
@@ -251,6 +272,26 @@ export class ClaudeAccount implements vscode.Disposable {
 		this.codex = codex.status;
 		this.showStatus();
 		this.emitter.fire();
+		this.refreshModels(60 * 60000).catch((e) => log(`Could not list the models: ${e}`));
+	}
+
+	/** Asks the CLIs for their models, unless the same ones answered less than `maxAgeMs` ago. */
+	async refreshModels(maxAgeMs: number): Promise<void> {
+		const from = JSON.stringify([this.claudePath, this.configDir, this.codexPath, this.codex.installed]);
+		if (from === this.modelsRead.from && Date.now() - this.modelsRead.at < maxAgeMs) {
+			return;
+		}
+		this.modelsRead = { from, at: Date.now() };
+		const [claude, codex] = await Promise.all([claudeModels(this.claudePath, this.configDir), this.codex.installed ? codexModels(this.codexPath) : []]);
+		if (from !== this.modelsRead.from) {
+			return;
+		}
+		// A CLI that did not answer this time keeps the list it gave before.
+		const models = { claude: claude.length > 0 ? claude : this.models.claude, codex: codex.length > 0 || !this.codex.installed ? codex : this.models.codex };
+		if (JSON.stringify(models) !== JSON.stringify(this.models)) {
+			this.models = models;
+			this.emitter.fire();
+		}
 	}
 
 	private showStatus(): void {
