@@ -1,5 +1,5 @@
 import type { AgentKind } from './agent';
-import { createHash } from 'crypto';
+import { createHash, randomBytes } from 'crypto';
 import { promises as fs } from 'fs';
 import * as path from 'path';
 import { LineRange } from './diff';
@@ -53,6 +53,8 @@ export const LEVELS: readonly FindingLevel[] = ['low', 'read', 'medium', 'critic
 
 /** A review finding, such as a code smell, tagged with the rule it breaks. */
 export interface Concern {
+	/** Tells the finding from all others for as long as it stays in the review, also when it is reworded or moves. Given when the review is saved. */
+	key?: string;
 	/** Short name of the rule, such as "Duplication". Empty for findings from reviews written before tags existed. */
 	tag: string;
 	text: string;
@@ -167,6 +169,8 @@ export interface ReviewSource {
 	kind: ReviewSourceKind;
 	/** Coding session that wrote the changes, when known. */
 	sessionId?: string;
+	/** The agent and model of that session. */
+	author?: { agent: AgentKind; model?: string };
 	/** CLI of the review agent; only it can resume the review session. Missing in reviews of Claude Code, written before Codex. */
 	agent?: AgentKind;
 	/** Session of the review agent itself; updates resume it. */
@@ -180,6 +184,8 @@ export interface ReviewSource {
 
 export interface Review {
 	version: 1;
+	/** Names the review in the history; updates keep it. Given when the review is saved. */
+	id?: string;
 	generatedAt: string;
 	/** Time of the last incremental update. */
 	updatedAt?: string;
@@ -229,6 +235,7 @@ const UPDATE_CONCERNS_SCHEMA = {
 		...CONCERNS_SCHEMA.items,
 		properties: {
 			...CONCERNS_SCHEMA.items.properties,
+			id: { type: 'string', description: 'Id of the open finding this one keeps or rewords, as the edits file gives it, such as "c2s1.1". Omit for a new finding.' },
 			check: { type: 'string', description: 'Id of the pass whose kind of problem this is, such as "pass:correctness", as the edits file lists the checks. Omit when it belongs to none.' }
 		}
 	}
@@ -336,7 +343,24 @@ export const UPDATE_SCHEMA = {
 				}
 			}
 		},
-		resolved: { type: 'array', items: { type: 'string' }, description: 'Ids of the open findings that no longer hold, as the edits file gives them, such as "c2s1.1". They are removed.' },
+		resolved: {
+			type: 'array',
+			description: 'The open findings that no longer hold. They are removed.',
+			items: {
+				type: 'object',
+				additionalProperties: false,
+				required: ['id', 'outcome', 'reason'],
+				properties: {
+					id: { type: 'string', description: 'Id of the finding, as the edits file gives it, such as "c2s1.1".' },
+					outcome: {
+						type: 'string',
+						enum: ['fixed', 'rejected', 'obsolete'],
+						description: 'fixed: it was a problem, and the edits solve it. rejected: it was no problem to begin with, or the author left it on purpose for a reason that holds. obsolete: the code it was about is gone or was rewritten for another reason.'
+					},
+					reason: { type: 'string', description: 'One sentence: what the edits did about it, or why it does not hold.' }
+				}
+			}
+		},
 		checks: {
 			type: 'array',
 			description: 'New verdicts of the checks whose verdict no longer describes the code.',
@@ -378,7 +402,7 @@ function range(start: unknown, end: unknown, nested: unknown): LineRange | undef
 
 /**
  * Reads findings as tagged items. Also accepts plain strings and Markdown bullet lists, which get no tag.
- * `own` reads findings an agent wrote itself: they never name a reviewer as their source.
+ * `own` reads findings an agent wrote itself: they never name a reviewer as their source, and have no key yet.
  */
 export function concerns(raw: unknown, own = false): Concern[] | undefined {
 	const items = typeof raw === 'string' ? raw.split(/\n(?=\s*[-*] )/) : Array.isArray(raw) ? raw : [];
@@ -393,7 +417,8 @@ export function concerns(raw: unknown, own = false): Concern[] | undefined {
 		const named = str(o.severity).toLowerCase();
 		const severity = isReadTag(tag) ? 'critical' : SEVERITIES.find((s) => s === named);
 		const source = own ? '' : str(o.source);
-		result.push({ tag, text, ...(severity ? { severity } : {}), ...(source ? { source } : {}) });
+		const key = own ? '' : str(o.key);
+		result.push({ ...(key ? { key } : {}), tag, text, ...(severity ? { severity } : {}), ...(source ? { source } : {}) });
 	}
 	return result.length > 0 ? result : undefined;
 }
@@ -406,13 +431,19 @@ export function isReadTag(tag: string): boolean {
 /**
  * The findings an agent gives for an item in an update, with the findings of reviewer agents, which it does not
  * own, kept. The findings of its passes are its own: each names its pass, or is one that a pass reported before.
+ * `open` holds the findings the agent was given, by id: one that it keeps or rewords stays the same finding.
  */
-function ownConcerns(raw: unknown, previous: readonly Concern[] | undefined, passes: ReadonlySet<string>): Concern[] | undefined {
+function ownConcerns(raw: unknown, previous: readonly Concern[] | undefined, passes: ReadonlySet<string>, open?: ReadonlyMap<string, Concern>): Concern[] | undefined {
 	const own = (Array.isArray(raw) ? raw : [raw]).flatMap((item) =>
-		(concerns(typeof item === 'string' ? item : [item], true) ?? []).map((c): Concern => {
+		(concerns(typeof item === 'string' ? item : [item], true) ?? []).flatMap((c): Concern[] => {
 			const check = str(record(item).check);
-			const source = passes.has(check) ? check : previous?.find((p) => isPassSource(p.source) && p.text === c.text)?.source;
-			return source ? { ...c, source } : c;
+			const before = open?.get(str(record(item).id)) ?? previous?.find((p) => p.text === c.text && (!p.source || isPassSource(p.source)));
+			if (before?.source && !isPassSource(before.source)) {
+				// A finding of a reviewer agent, which stays where it is.
+				return [];
+			}
+			const source = passes.has(check) ? check : before?.source;
+			return [{ ...(before?.key ? { key: before.key } : {}), ...c, ...(source ? { source } : {}) }];
 		})
 	);
 	const result = [...own, ...(previous ?? []).filter((c) => !!c.source && !isPassSource(c.source))];
@@ -453,6 +484,8 @@ export interface NormalizeContext {
 	source: Review['source'];
 	/** Line counts of working tree files, used to clamp ranges. Missing files are reported. */
 	lineCount: (file: string) => Promise<number | null>;
+	/** For an update: the open findings by the ids the agent was given. */
+	openFindings?: ReadonlyMap<string, Concern>;
 }
 
 function record(v: unknown): Record<string, unknown> {
@@ -735,7 +768,7 @@ export async function mergeUpdate(base: Review, raw: unknown, wholeFiles: Readon
 		target.oldBehavior = str(rc.oldBehavior) || target.oldBehavior;
 		target.newBehavior = str(rc.newBehavior) || target.newBehavior;
 		if (rc.concerns !== undefined && rc.concerns !== null) {
-			target.concerns = ownConcerns(rc.concerns, target.concerns, passes);
+			target.concerns = ownConcerns(rc.concerns, target.concerns, passes, ctx.openFindings);
 		}
 
 		const rawSections = Array.isArray(rc.sections) ? rc.sections : [];
@@ -759,7 +792,7 @@ export async function mergeUpdate(base: Review, raw: unknown, wholeFiles: Readon
 				const old = found.category.sections[found.index];
 				const fields = Object.fromEntries(Object.entries(rs).filter(([k, v]) => v !== undefined && v !== null && k !== 'id' && k !== 'before' && k !== 'remove' && k !== 'file'));
 				if ('concerns' in fields) {
-					fields.concerns = ownConcerns(fields.concerns, old.concerns, passes);
+					fields.concerns = ownConcerns(fields.concerns, old.concerns, passes, ctx.openFindings);
 				}
 				const section = await parseSection({ ...asRaw(old), ...fields }, label, ctx, errors, warnings);
 				mentioned.add(sid);
@@ -778,7 +811,7 @@ export async function mergeUpdate(base: Review, raw: unknown, wholeFiles: Readon
 
 			const section = await parseSection(rs, label, ctx, errors, warnings);
 			if (section) {
-				const added: ReviewSection = { ...section, concerns: ownConcerns(rs.concerns ?? [], undefined, passes), id: newId(target) };
+				const added: ReviewSection = { ...section, concerns: ownConcerns(rs.concerns ?? [], undefined, passes, ctx.openFindings), id: newId(target) };
 				mentioned.add(added.id);
 				place(target, added, str(rs.before));
 			}
@@ -807,7 +840,22 @@ export function reviewPath(gitDir: string): string {
 	return path.join(reviewDir(gitDir), 'review.json');
 }
 
+/** Gives the review and each of its findings the id it is known by from then on, where they have none. */
+export function identify(review: Review): void {
+	const newId = () => randomBytes(6).toString('hex');
+	review.id ??= newId();
+	const seen = new Set<string>();
+	for (const c of review.categories.flatMap((c) => [c, ...c.sections]).flatMap((x) => x.concerns ?? [])) {
+		// An agent may repeat a finding in another section; the first one is the original.
+		if (!c.key || seen.has(c.key)) {
+			c.key = newId();
+		}
+		seen.add(c.key);
+	}
+}
+
 export async function saveReview(gitDir: string, review: Review): Promise<void> {
+	identify(review);
 	await fs.mkdir(reviewDir(gitDir), { recursive: true });
 	const target = reviewPath(gitDir);
 	const temp = `${target}.${process.pid}.tmp`;

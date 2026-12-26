@@ -6,7 +6,7 @@ import * as vscode from 'vscode';
 import { AGENT_NAMES, AgentKind, agentForModel, AgentModels, AgentPaths } from '../core/agent';
 import { CODEX_DEFAULT_MODEL, codexAccount, codexModels, findCodex } from '../core/codex';
 import { CliSettings } from '../core/cliSettings';
-import { claudeModels, FALLBACK_CLAUDE_MODELS, ModelChoice } from '../core/models';
+import { claudeModels, DEFAULT_MODELS, FALLBACK_CLAUDE_MODELS, ModelChoice } from '../core/models';
 import { claudeConfigDir, claudeProfileName } from '../core/sessions';
 import { config, log } from './util';
 
@@ -144,8 +144,8 @@ export async function codexStatus(codexPath: string | undefined): Promise<CodexS
 export function agentModels(): AgentModels {
 	const setting = (key: string, fallback = '') => config().get<string>(key, fallback) || undefined;
 	return {
-		claude: setting('model', 'claude-sonnet-5-5'),
-		codex: setting('codexModel'),
+		claude: setting('model', DEFAULT_MODELS.claude),
+		codex: setting('codexModel', DEFAULT_MODELS.codex),
 		effort: { claude: setting('effort'), codex: setting('codexEffort') },
 		// Chosen from the levels of the agent for new reviews; the other agent may not have that level.
 		newEffort: { [newAgent()]: setting('newAgentEffort') }

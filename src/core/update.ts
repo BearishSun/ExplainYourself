@@ -2,9 +2,9 @@ import { promises as fs } from 'fs';
 import { LineMap, lines } from './anchors';
 import { ChangeSet, renderHunks } from './changes';
 import { LineRange } from './diff';
-import { renderFindings } from './findings';
+import { renderFindings, Resolution } from './findings';
 import { UpdatedFile } from './prompt';
-import { DELETED, loadSnapshot, Review, ReviewSection } from './review';
+import { DELETED, identify, loadSnapshot, Review, ReviewSection } from './review';
 import { hunksInRanges } from './stager';
 import { vcsTerms } from './vcs';
 import { Workspace } from './workspace';
@@ -38,6 +38,8 @@ export interface UpdatePlan {
 	uncovered: { file: string; range: LineRange }[];
 	/** Sections removed with their files. */
 	removed: ReviewSection[];
+	/** What became of the findings of those sections, by finding key. */
+	closed: Map<string, Resolution>;
 	/** Files reviewed again in full. */
 	wholeFiles: Set<string>;
 }
@@ -64,11 +66,15 @@ async function readText(file: string): Promise<string | null> {
  */
 export async function planUpdate(repo: Workspace, previous: Review, files: UpdatedFile[], changes: ChangeSet): Promise<UpdatePlan> {
 	const base: Review = JSON.parse(JSON.stringify(previous)) as Review;
-	const plan: UpdatePlan = { base, deltas: [], affected: new Set(), uncovered: [], removed: [], wholeFiles: new Set() };
+	identify(base);
+	const plan: UpdatePlan = { base, deltas: [], affected: new Set(), uncovered: [], removed: [], closed: new Map(), wholeFiles: new Set() };
 	const sectionsOf = (file: string) => base.categories.flatMap((c) => c.sections.filter((s) => s.file === file));
 
 	for (const f of files) {
 		if (f.reason === 'removed') {
+			// A Perforce changelist has no commits; its base revisions move when files are synced.
+			const outcome = f.headMoved && !repo.p4 ? 'committed' : 'obsolete';
+			sectionsOf(f.path).forEach((s) => s.concerns?.forEach((k) => plan.closed.set(k.key!, { outcome, reason: `\`${f.path}\` left the change set.` })));
 			for (const c of base.categories) {
 				plan.removed.push(...c.sections.filter((s) => s.file === f.path));
 				c.sections = c.sections.filter((s) => s.file !== f.path);

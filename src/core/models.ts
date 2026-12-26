@@ -11,6 +11,9 @@ export interface ModelChoice {
 	efforts: string[];
 }
 
+/** Models for reviews until the user chooses others; the defaults in scripts/manifest.js say the same. */
+export const DEFAULT_MODELS = { claude: 'claude-opus-5-6', codex: 'gpt-6.3-astra' };
+
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 
 /** Offered until Claude Code has told its models, and when it cannot. */

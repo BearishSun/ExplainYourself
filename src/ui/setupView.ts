@@ -1,5 +1,6 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { DEFAULT_MODELS } from '../core/models';
 import { PASS_TEMPLATE } from '../core/passes';
 import { REVIEWER_INSTRUCTIONS_TEMPLATE } from '../core/reviewers';
 import { deletePass, deleteReviewer, loadReviewerSetup, loadSetup, saveAreas, savePass, saveReviewer, saveRules, SetupArea } from '../core/setup';
@@ -224,9 +225,9 @@ export class SetupPanel implements vscode.Disposable {
 			...setup,
 			repos,
 			settings: {
-				model: config().get<string>('model', 'claude-sonnet-5-5'),
+				model: config().get<string>('model', DEFAULT_MODELS.claude),
 				effort: config().get<string>('effort', ''),
-				codexModel: config().get<string>('codexModel', ''),
+				codexModel: config().get<string>('codexModel', DEFAULT_MODELS.codex),
 				codexEffort: config().get<string>('codexEffort', ''),
 				newAgent: newAgent(),
 				newAgentEffort: config().get<string>('newAgentEffort', ''),

@@ -4,7 +4,8 @@ import * as vscode from 'vscode';
 import { AgentRun } from '../core/agent';
 import { commitMessageRequest, CommitPlan, CommitResult, commitStaged, planCommit, REVIEW_LEVELS, ReviewLevel, suggestCommitMessage, tagMessage } from '../core/commit';
 import { git } from '../core/exec';
-import { archiveReview } from '../core/review';
+import { adoptReview, closeReview, historyDir } from '../core/history';
+import { archiveReview, loadReview } from '../core/review';
 import { agentModels, ClaudeAccount, newAgent } from './claude';
 import { AppState } from './state';
 import { errorMessage, log } from './util';
@@ -254,6 +255,13 @@ export class CommitPanel implements vscode.Disposable {
 		}
 		// With everything committed, the review has nothing left to show.
 		if (repo.status.length === 0) {
+			const review = await loadReview(repo.gitDir);
+			if (review) {
+				const commits = results.flatMap((r) => (r.commit ? [{ path: r.path, commit: r.commit }] : []));
+				await adoptReview(historyDir(), repo, review)
+					.then(() => closeReview(historyDir(), review, () => true, commits))
+					.catch((e) => log(`Could not write the review history: ${errorMessage(e)}`));
+			}
 			await archiveReview(repo.gitDir);
 		}
 		await this.state.reloadReview();

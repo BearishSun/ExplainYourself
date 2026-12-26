@@ -2,6 +2,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { LineRange } from '../core/diff';
 import { focusFirst, isApiSection } from '../core/focus';
+import { DEFAULT_MODELS } from '../core/models';
 import { bySeverity, Concern, findingsOf, findingSources, levelOf, maxLevel, passSource, ReviewSection } from '../core/review';
 import { ClaudeAccount, codexWho } from './claude';
 import { AppState } from './state';
@@ -195,8 +196,8 @@ export class ReviewView implements vscode.WebviewViewProvider {
 					: null,
 				account: this.account.status,
 				codex: { ...this.account.codex, who: codexWho(this.account.codex), models: this.account.models.codex.map((m) => [m.id, m.name]) },
-				model: config().get<string>('model', 'claude-sonnet-5-5'),
-				codexModel: config().get<string>('codexModel', ''),
+				model: config().get<string>('model', DEFAULT_MODELS.claude),
+				codexModel: config().get<string>('codexModel', DEFAULT_MODELS.codex),
 				effort: config().get<string>('effort', ''),
 				codexEffort: config().get<string>('codexEffort', ''),
 

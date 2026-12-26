@@ -7,13 +7,14 @@ import { FileDiff } from './diff';
 import { buildPrompt, buildRepairPrompt, buildUpdatePrompt, UpdatedFile, UpdateMode } from './prompt';
 import { coverageGaps, longSections, renderRepair } from './repair';
 import { computeFingerprints, countFileLines, findingsOf, isPassSource, maxLevel, saveSnapshots, loadReview, mergeUpdate, normalizeReview, Review, reviewDir, reviewPath, saveReview, UPDATE_SCHEMA } from './review';
-import { openFindings, refreshChecks, removeFindings } from './findings';
+import { openFindings, parseResolved, refreshChecks, removeFindings, Resolution } from './findings';
+import { adoptReview, closeReview, HistoryRun, recordRun } from './history';
 import { loadGuidance, ReviewGuidance } from './guidance';
 import { buildPassPrompt, loadPasses, passChecks, PassDef, passesToFollow, PassRun, PASS_SCHEMA, passSource } from './passes';
 import { applyFindings, applyReviewerOutcomes, areaNotes, assignFile, loadReviewerConfig, planReviewers, ReviewerConfig, ReviewerTask, runReviewers, Scrutiny } from './reviewers';
 import { needsAgent, planUpdate, renderUpdate, UpdatePlan } from './update';
 import { beginRun } from './runs';
-import { findSessions, SessionCandidate } from './sessions';
+import { findSessions, SessionCandidate, sessionModel } from './sessions';
 import { vcsTerms } from './vcs';
 import { Workspace } from './workspace';
 
@@ -57,6 +58,8 @@ export interface GenerateOptions {
 	sessionMaxAgeDays: number;
 	/** Folder that keeps what the session search read out of the transcripts, so that it reads only changed ones. */
 	sessionCacheDir?: string;
+	/** Folder that keeps the history of all reviews. Without it, `runReview` records none. */
+	historyDir?: string;
 	onProgress: (p: AgentProgress) => void;
 	/** Receives the running agent so the caller can cancel it. */
 	onStart?: (run: AgentRun) => void;
@@ -81,6 +84,8 @@ export interface GenerateResult {
 	warnings: string[];
 	/** Set when an update found nothing to re-review. */
 	upToDate?: boolean;
+	/** What became of the findings an update took out of the review, by finding key. */
+	resolutions?: Map<string, Resolution>;
 }
 
 function lineCounter(repo: Workspace) {
@@ -195,26 +200,36 @@ export async function finishReview(repo: Workspace, changes: ChangeSet, raw: unk
  */
 export async function finishUpdate(repo: Workspace, changes: ChangeSet, plan: UpdatePlan, raw: unknown, source: Review['source'], enabled?: ReadonlySet<string>): Promise<GenerateResult> {
 	const { resolved, checks } = (raw ?? {}) as { resolved?: unknown; checks?: unknown };
-	removeFindings(plan.base, new Set(Array.isArray(resolved) ? resolved.filter((id): id is string => typeof id === 'string') : []));
-	const { review, errors, warnings } = await mergeUpdate(plan.base, raw, plan.wholeFiles, { head: repo.head, source, lineCount: lineCounter(repo) });
+	// The ids name findings by their place, which changes once some are removed.
+	const given = new Map(openFindings(plan.base).map((f) => [f.id, f.concern]));
+	const outcomes = parseResolved(resolved);
+	const resolutions = new Map(plan.closed);
+	outcomes.forEach((resolution, id) => {
+		const key = given.get(id)?.key;
+		if (key && resolution) {
+			resolutions.set(key, resolution);
+		}
+	});
+	removeFindings(plan.base, outcomes);
+	const { review, errors, warnings } = await mergeUpdate(plan.base, raw, plan.wholeFiles, { head: repo.head, source, lineCount: lineCounter(repo), openFindings: given });
 	if (errors.length > 0) {
 		throw new Error(`The review update is invalid:\n${errors.join('\n')}`);
 	}
 	review.source = source;
-	warnings.push(...dropUnchanged(review, plan, changes.diffs));
+	warnings.push(...dropUnchanged(review, plan, changes.diffs, resolutions));
 	warnings.push(...snapSections(review, changes.diffs));
 	const verdicts = (Array.isArray(checks) ? checks : []).filter((c): c is { id: string; summary: string } => typeof c?.id === 'string' && typeof c.summary === 'string' && !!c.summary.trim());
 	refreshChecks(review, new Map(verdicts.map((c) => [c.id, c.summary.trim()])), enabled);
 	await saveWithSnapshot(repo, changes, review);
-	return { review, warnings };
+	return { review, warnings, resolutions };
 }
 
 /**
  * Removes the sections an update looked at that no longer cover a change, such as the section of code that was
  * added and then taken out again. The agent is asked to remove them, and sometimes leaves them in; their summary
- * would then show next to code that the change set does not touch.
+ * would then show next to code that the change set does not touch. Their findings go to `resolutions`.
  */
-function dropUnchanged(review: Review, plan: UpdatePlan, diffs: ReadonlyMap<string, FileDiff>): string[] {
+function dropUnchanged(review: Review, plan: UpdatePlan, diffs: ReadonlyMap<string, FileDiff>, resolutions: Map<string, Resolution>): string[] {
 	const messages: string[] = [];
 	for (const c of review.categories) {
 		c.sections = c.sections.filter((s) => {
@@ -223,6 +238,7 @@ function dropUnchanged(review: Review, plan: UpdatePlan, diffs: ReadonlyMap<stri
 				return true;
 			}
 			messages.push(`${s.file}: section "${s.title}" no longer covers a change and was removed.`);
+			s.concerns?.forEach((k) => k.key && resolutions.set(k.key, { outcome: 'obsolete', reason: 'Its section no longer covers a change.' }));
 			return false;
 		});
 	}
@@ -231,15 +247,10 @@ function dropUnchanged(review: Review, plan: UpdatePlan, diffs: ReadonlyMap<stri
 }
 
 /**
- * Lists the files whose review is out of date: files that entered or left the change set, and files whose
- * content changed. Returns null when the review cannot be updated incrementally (its HEAD is unknown).
+ * Files whose HEAD version changed through commits since the review, in the root and in each submodule. Null when
+ * the HEAD of the review is unknown.
  */
-export async function reviewDelta(repo: Workspace, review: Review, changes: ChangeSet): Promise<UpdatedFile[] | null> {
-	const current = new Set(changes.files.map((f) => f.path));
-	const previous = new Set(review.files ?? Object.keys(review.fingerprints));
-	const all = new Set([...current, ...previous, ...Object.keys(review.fingerprints)]);
-
-	// Files whose HEAD version changed through commits, in the root and in each submodule.
+async function headChanges(repo: Workspace, review: Review): Promise<Set<string> | null> {
 	const headChanged = new Set<string>();
 	for (const { prefix, repo: part } of repo.parts()) {
 		const before = prefix ? review.submoduleHeads?.[prefix.slice(0, -1)] : review.head;
@@ -262,6 +273,21 @@ export async function reviewDelta(repo: Workspace, review: Review, changes: Chan
 			}
 		}
 	}
+	return headChanged;
+}
+
+/**
+ * Lists the files whose review is out of date: files that entered or left the change set, and files whose
+ * content changed. Returns null when the review cannot be updated incrementally (its HEAD is unknown).
+ */
+export async function reviewDelta(repo: Workspace, review: Review, changes: ChangeSet): Promise<UpdatedFile[] | null> {
+	const current = new Set(changes.files.map((f) => f.path));
+	const previous = new Set(review.files ?? Object.keys(review.fingerprints));
+	const all = new Set([...current, ...previous, ...Object.keys(review.fingerprints)]);
+	const headChanged = await headChanges(repo, review);
+	if (!headChanged) {
+		return null;
+	}
 
 	const fingerprints = await computeFingerprints(repo.root, all, changes.reviewed.fingerprints);
 	const result: UpdatedFile[] = [];
@@ -269,7 +295,7 @@ export async function reviewDelta(repo: Workspace, review: Review, changes: Chan
 		if (current.has(file) && !previous.has(file)) {
 			result.push({ path: file, reason: 'added' });
 		} else if (!current.has(file) && previous.has(file)) {
-			result.push({ path: file, reason: 'removed' });
+			result.push({ path: file, reason: 'removed', ...(headChanged.has(file) ? { headMoved: true } : {}) });
 		} else if (fingerprints[file] !== review.fingerprints[file] || headChanged.has(file)) {
 			result.push({ path: file, reason: 'modified', ...(headChanged.has(file) ? { headMoved: true } : {}) });
 		}
@@ -283,8 +309,47 @@ function canFork(session: SessionCandidate, paths: AgentPaths): boolean {
 }
 
 /**
+ * Does work that writes or changes the review, and records in the history what came of it. A history that cannot
+ * be written is a warning: the review itself is fine.
+ */
+export async function withHistory(repo: Workspace, dir: string | undefined, run: { kind: HistoryRun['kind']; message?: string }, work: () => Promise<GenerateResult>): Promise<GenerateResult> {
+	if (!dir) {
+		return work();
+	}
+	const problems: string[] = [];
+	const attempt = async (step: () => Promise<void>) => {
+		try {
+			await step();
+		} catch (e) {
+			problems.push(`The review history could not be written: ${e instanceof Error ? e.message : String(e)}`);
+		}
+	};
+	const before = await loadReview(repo.gitDir);
+	if (before) {
+		// Now, while the code it was written for is still at hand.
+		await attempt(() => adoptReview(dir, repo, before));
+	}
+	const result = await work();
+	if (!result.upToDate) {
+		const isNew = before?.id !== result.review.id;
+		if (before && isNew) {
+			await attempt(async () => {
+				const committed = repo.p4 ? null : await headChanges(repo, before);
+				await closeReview(dir, before, (file) => !!committed?.has(file));
+			});
+		}
+		await attempt(() => recordRun(dir, repo, result.review, { ...run, kind: isNew ? 'review' : run.kind }, result.resolutions));
+	}
+	result.warnings.push(...problems);
+	return result;
+}
+
+const RUN_KINDS: Record<GenerateSource['kind'], HistoryRun['kind']> = { auto: 'review', fresh: 'review', session: 'review', update: 'update', passes: 'passes', reviewers: 'reviewers' };
+
+/**
  * Runs `generateReview` as the one run over this review: another one, from the panel or the command line, is
- * refused while it lasts, and its progress shows in the panel wherever it was started.
+ * refused while it lasts, and its progress shows in the panel wherever it was started. What it did goes to the
+ * history.
  */
 export async function runReview(repo: Workspace, options: GenerateOptions): Promise<GenerateResult> {
 	let current: AgentRun | undefined;
@@ -294,7 +359,7 @@ export async function runReview(repo: Workspace, options: GenerateOptions): Prom
 		current?.cancel();
 	});
 	try {
-		return await generateReview(repo, {
+		return await withHistory(repo, options.historyDir, { kind: RUN_KINDS[options.source.kind], message: options.message }, () => generateReview(repo, {
 			...options,
 			onProgress: (p) => {
 				run.progress(p);
@@ -311,7 +376,7 @@ export async function runReview(repo: Workspace, options: GenerateOptions): Prom
 				run.showReview();
 				await options.onReview?.(review);
 			}
-		});
+		}));
 	} finally {
 		run.end();
 	}
@@ -421,6 +486,7 @@ export async function generateReview(repo: Workspace, options: GenerateOptions):
 	const parsed = await parseReview(repo, changes, result.output, {
 		kind: session ? 'session' : 'fresh',
 		sessionId: chosen?.sessionId,
+		author: chosen && { agent: chosen.agent, model: await sessionModel(chosen.transcript) },
 		agent,
 		reviewSessionId: result.sessionId,
 		reviewCwd: cwd,

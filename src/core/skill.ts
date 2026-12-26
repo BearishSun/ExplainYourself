@@ -37,6 +37,14 @@ ${running}
 
 \`review\` and \`update\` print the open findings when they finish. By default a fork of this session explains the changes, since it knows why they were made, and a new agent then checks the code. Add \`--new-agent\` when the user wants a reviewer that knows nothing of this session. The models and checks are those of the extension's settings.
 
+## Submodules
+
+A review covers the changes inside a submodule only when that submodule is selected; otherwise it sees at most the submodule's commit pointer. The selection belongs to one working tree, so a new worktree starts without any. Before \`review\`, when the changes to review are inside submodules, check \`explainyourself/settings.json\` in the folder that \`git rev-parse --absolute-git-dir\` prints at the root of the outermost repository (in a worktree, that is not \`<root>/.git\`). If it does not select them, create or edit it:
+
+    { "submodules": ["Platform/PS5", "External/Physics"] }
+
+Paths are relative to the root of the outermost repository, with forward slashes, also for nested submodules. Submodules that are not initialized are skipped. Add the ones that hold the changes, and keep the other entries and settings of the file: they are the user's choice.
+
 ## Message to the reviewer
 
 \`--message "<text>"\` goes into the reviewer's prompt; for a long one, write a file and pass \`--message-file <path>\`. Pass on what the user wants the reviewer to know or to look at. On your own, add only facts the code does not show, such as a constraint or a part that is unfinished on purpose. Do not argue that the code is right or steer the reviewer away from something.
@@ -60,8 +68,8 @@ Then tell the user, finding by finding and in plain words, what you fixed, what 
 ## Rules
 
 - Do not stage or commit, unless the user asks. Staging is how the user marks a section as reviewed.
-- Do not edit files under \`.git/explainyourself\`.
-- Do not edit the code while a review or update runs.
+- In the \`explainyourself\` folder of the git data, edit only \`settings.json\`, to select submodules as described above. Leave the review and the other files there alone: the commands write them.
+- Do not edit the code or the submodule selection while a review or update runs.
 
 ## Perforce
 

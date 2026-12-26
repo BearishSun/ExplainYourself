@@ -26,6 +26,39 @@ export interface SessionCandidate {
 	mentionsChange: boolean;
 }
 
+/** How much of the end of a transcript is read to find the model. Codex names it once per turn, and turns can be long. */
+const MODEL_TAIL_BYTES = 8 * 1024 * 1024;
+
+/** The model a session used last, as its transcript names it. */
+export async function sessionModel(transcript: string): Promise<string | undefined> {
+	try {
+		const file = await fs.open(transcript, 'r');
+		try {
+			const { size } = await file.stat();
+			const start = Math.max(0, size - MODEL_TAIL_BYTES);
+			const { buffer, bytesRead } = await file.read(Buffer.alloc(size - start), 0, size - start, start);
+			const lines = buffer.toString('utf8', 0, bytesRead).split('\n').filter((l) => l.includes('"model"'));
+			for (const line of lines.reverse()) {
+				try {
+					// Claude Code names it in each answer, Codex in the context of each turn. "<synthetic>" marks messages of the CLI.
+					const event = JSON.parse(line) as { type?: string; message?: { model?: unknown }; payload?: { model?: unknown } };
+					const model = event.type === 'assistant' ? event.message?.model : event.type === 'turn_context' ? event.payload?.model : undefined;
+					if (typeof model === 'string' && !model.startsWith('<')) {
+						return model;
+					}
+				} catch {
+					// The first line of the tail is cut off.
+				}
+			}
+			return undefined;
+		} finally {
+			await file.close();
+		}
+	} catch {
+		return undefined;
+	}
+}
+
 /** Lines added by the change set, per repo-relative file, in the form `addedLineKey` gives. */
 export type AddedLines = ReadonlyMap<string, ReadonlySet<string>>;
 

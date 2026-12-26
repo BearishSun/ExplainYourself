@@ -2,7 +2,7 @@
   "name": "explain-yourself",
   "displayName": "Explain Yourself: AI Code Review Assistant",
   "description": "AI-assisted code review helper tool: Claude explains your uncommitted changes category by category and flags code smells, and you stage hunks and lines as you accept them.",
-  "version": "0.3.0",
+  "version": "0.3.2",
   "publisher": "MarkoPintera",
   "license": "MIT",
   "repository": {
@@ -652,8 +652,8 @@
         },
         "explainYourself.model": {
           "type": "string",
-          "default": "claude-sonnet-5-5",
-          "description": "Claude model for reviews that run in Claude Code: those that fork or continue a Claude Code session, and new reviews when explainYourself.newAgent is claude. For example \"claude-sonnet-5-5\" or \"opus\". Empty: the Claude Code default."
+          "default": "claude-opus-5-6",
+          "description": "Claude model for reviews that run in Claude Code: those that fork or continue a Claude Code session, and new reviews when explainYourself.newAgent is claude. For example \"claude-sonnet-5-6\" or \"opus\". Empty: the Claude Code default."
         },
         "explainYourself.effort": {
           "type": "string",
@@ -688,8 +688,8 @@
         },
         "explainYourself.codexModel": {
           "type": "string",
-          "default": "",
-          "description": "Codex model for reviews that run in Codex: those that fork or continue a Codex session, and new reviews when explainYourself.newAgent is codex. For example \"gpt-6.3-astra\". Empty: the model of your Codex config."
+          "default": "gpt-6.3-astra",
+          "description": "Codex model for reviews that run in Codex: those that fork or continue a Codex session, and new reviews when explainYourself.newAgent is codex. For example \"gpt-6-luna\". Empty: the model of your Codex config."
         },
         "explainYourself.newAgent": {
           "type": "string",

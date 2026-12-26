@@ -14,6 +14,7 @@ import { currentRun, requestCancel, RUN_FILE, RunInfo } from '../core/runs';
 import { GenerateOptions, GenerateSource, ReviewerMode, runReview } from '../core/generate';
 import { migrateRepositoryData } from '../core/legacy';
 import { P4Base, P4Shadow } from '../core/p4shadow';
+import { historyDir } from '../core/history';
 import { sessionCacheDir, warmSessionDigests } from '../core/sessions';
 import { adoptSnapshot, computeFingerprints, DELETED, loadReview, Review, ReviewCategory, ReviewSection, reviewDir, saveReview, SectionNote } from '../core/review';
 import { loadSubmoduleSelection, saveSubmoduleSelection, Workspace } from '../core/workspace';
@@ -611,6 +612,7 @@ export class AppState implements vscode.Disposable {
 				source,
 				sessionMaxAgeDays: config().get<number>('sessionSearchDays', 14),
 				sessionCacheDir: sessionCacheDir(),
+				historyDir: historyDir(),
 				onProgress: (p) => {
 					state.log.push(p);
 					this.generationEmitter.fire();

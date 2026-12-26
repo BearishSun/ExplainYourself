@@ -15,7 +15,7 @@ import { Repository } from '../core/repository';
 import { findInstructionFiles, loadGuidance, DEFAULT_REVIEW_RULES, repositoryRulesFile } from '../core/guidance';
 import { buildPrompt } from '../core/prompt';
 import { findSessions, REVIEW_PROMPT_START, REVIEW_SESSION_NAME } from '../core/sessions';
-import { adoptSnapshot, computeFingerprints, fingerprint, loadReview, loadSnapshot, mergeUpdate, normalizeReview, Review, saveReview, saveSnapshots } from '../core/review';
+import { adoptSnapshot, computeFingerprints, fingerprint, loadReview, loadSnapshot, mergeUpdate, normalizeReview, Review, saveSnapshots } from '../core/review';
 import { Workspace } from '../core/workspace';
 import { coverageGaps, longSections, MAX_SECTION_LINES, renderRepair, sectionHeight } from '../core/repair';
 
@@ -737,7 +737,8 @@ test('findings are tagged per section and category; old Markdown findings still 
 
 	const dir = makeRepo({});
 	const legacy = { ...review, categories: [{ ...review.categories[0], concerns: '- First thing.\n- Second\n  continued.' }] };
-	await saveReview(path.join(dir, '.git'), legacy as unknown as Review);
+	fs.mkdirSync(path.join(dir, '.git', 'explainyourself'));
+	fs.writeFileSync(path.join(dir, '.git', 'explainyourself', 'review.json'), JSON.stringify(legacy));
 	const loaded = await loadReview(path.join(dir, '.git'));
 	assert.deepStrictEqual(loaded!.categories[0].concerns, [
 		{ tag: '', text: 'First thing.' },

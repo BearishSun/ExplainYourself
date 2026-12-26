@@ -10,6 +10,30 @@ export interface OpenFinding {
 	category: string;
 }
 
+/** Why a finding left the review: the edits fixed it, it was no problem or left on purpose, or its code is gone. */
+export type Outcome = 'fixed' | 'rejected' | 'obsolete';
+
+const OUTCOMES: readonly Outcome[] = ['fixed', 'rejected', 'obsolete'];
+
+export interface Resolution {
+	outcome: Outcome | 'committed';
+	reason?: string;
+}
+
+/** Reads the findings an update resolves, by the ids it was given. Entries without a known outcome only remove the finding. */
+export function parseResolved(raw: unknown): Map<string, Resolution | undefined> {
+	const result = new Map<string, Resolution | undefined>();
+	for (const item of Array.isArray(raw) ? raw : []) {
+		const { id, outcome, reason } = (item && typeof item === 'object' ? item : { id: item }) as { id?: unknown; outcome?: unknown; reason?: unknown };
+		if (typeof id !== 'string') {
+			continue;
+		}
+		const known = OUTCOMES.find((o) => o === outcome);
+		result.set(id, known && { outcome: known, ...(typeof reason === 'string' && reason.trim() ? { reason: reason.trim() } : {}) });
+	}
+	return result;
+}
+
 export function openFindings(review: Review): OpenFinding[] {
 	const of = (id: string, concerns: Concern[] | undefined, category: string, section?: ReviewSection) => (concerns ?? []).map((concern, i) => ({ id: `${id}.${i + 1}`, concern, section, category }));
 	return review.categories.flatMap((c) => [...of(c.id, c.concerns, c.title), ...c.sections.flatMap((s) => of(s.id, s.concerns, c.title, s))]);
@@ -25,7 +49,7 @@ export function findingPlace(f: OpenFinding): string {
 }
 
 /** Takes the findings with the given ids out of the review. */
-export function removeFindings(review: Review, ids: ReadonlySet<string>): void {
+export function removeFindings(review: Review, ids: Pick<ReadonlySet<string>, 'has' | 'size'>): void {
 	if (ids.size === 0) {
 		return;
 	}

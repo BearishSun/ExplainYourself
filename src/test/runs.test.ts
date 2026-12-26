@@ -122,4 +122,5 @@ test('a review started from a session is told the message, not that it is part o
 	assert.ok(messageNote({ rules: '', instructions: [], message: 'one\ntwo' }).includes('> one\n> two'));
 	assert.ok(skillContent('claude', 'C:\\x y\\cli.js').includes('allowed-tools: Bash(node "C:/x y/cli.js" *)'));
 	assert.ok(skillContent('codex', '/x/cli.js').includes('outside it'));
+	assert.ok(skillContent('claude', '/x/cli.js').includes('edit only `settings.json`'));
 });

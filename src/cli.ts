@@ -26,7 +26,8 @@ import { loadCliSettings } from './core/cliSettings';
 import { findCodex } from './core/codex';
 import { setGitPath } from './core/exec';
 import { describeFindings } from './core/findings';
-import { finishReview, GenerateSource, loadReviewSetup, runReview } from './core/generate';
+import { finishReview, GenerateSource, loadReviewSetup, runReview, withHistory } from './core/generate';
+import { historyDir } from './core/history';
 import { migrateRepositoryData } from './core/legacy';
 import { setP4Path } from './core/p4';
 import { P4Base, P4Shadow } from './core/p4shadow';
@@ -78,6 +79,7 @@ async function review(repo: Workspace, command: 'review' | 'update'): Promise<nu
 		reviewers: settings.reviewers,
 		sessionMaxAgeDays: settings.sessionSearchDays,
 		sessionCacheDir: sessionCacheDir(),
+		historyDir: historyDir(),
 		// Only the steps: the session that waits for the review reads this output.
 		onProgress: (p) => p.kind === 'status' && console.log(p.message)
 	});
@@ -156,7 +158,7 @@ async function main(): Promise<number> {
 	if (command === 'submit') {
 		const raw = JSON.parse(await fs.readFile(draft, 'utf8'));
 		const changes = await buildChangeSet(repo);
-		const { review, warnings } = await finishReview(repo, changes, raw, { kind: 'skill', sessionId: arg('--session') });
+		const { review, warnings } = await withHistory(repo, historyDir(), { kind: 'review' }, () => finishReview(repo, changes, raw, { kind: 'skill', sessionId: arg('--session') }));
 		warnings.forEach((w) => console.log(`warning: ${w}`));
 		const sections = review.categories.reduce((n, c) => n + c.sections.length, 0);
 		console.log(`Review saved: ${review.categories.length} categories, ${sections} sections. ExplainYourself picks it up automatically.`);

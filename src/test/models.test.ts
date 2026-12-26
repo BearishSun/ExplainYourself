@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { test } from 'node:test';
-import { isNewer, newestBundledClaude, parseClaudeCatalog } from '../core/models';
+import { DEFAULT_MODELS, isNewer, newestBundledClaude, parseClaudeCatalog } from '../core/models';
 
 test('parseClaudeCatalog: the models behind the names, each once, with their effort levels', () => {
 	const models = [
@@ -35,4 +35,11 @@ test('newestBundledClaude: the newest of the desktop app and the VS Code extensi
 		fs.writeFileSync(file, '');
 	}
 	assert.strictEqual(newestBundledClaude(home, home), extension('2.1.10'));
+});
+
+test('the default models are those of the settings in package.json', () => {
+	const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'package.json'), 'utf8'));
+	const settings = manifest.contributes.configuration.properties;
+	assert.strictEqual(settings['explainYourself.model'].default, DEFAULT_MODELS.claude);
+	assert.strictEqual(settings['explainYourself.codexModel'].default, DEFAULT_MODELS.codex);
 });

@@ -149,7 +149,7 @@ pkg.contributes = {
 				minimum: 5,
 				description: 'How often an open Perforce changelist is checked for files that joined or left it, or whose base revision changed.'
 			},
-			'explainYourself.model': { type: 'string', default: 'claude-sonnet-5-5', description: 'Claude model for reviews that run in Claude Code: those that fork or continue a Claude Code session, and new reviews when explainYourself.newAgent is claude. For example "claude-sonnet-5-5" or "opus". Empty: the Claude Code default.' },
+			'explainYourself.model': { type: 'string', default: 'claude-opus-5-6', description: 'Claude model for reviews that run in Claude Code: those that fork or continue a Claude Code session, and new reviews when explainYourself.newAgent is claude. For example "claude-sonnet-5-6" or "opus". Empty: the Claude Code default.' },
 			'explainYourself.effort': {
 				type: 'string',
 				enum: ['', 'low', 'medium', 'high', 'xhigh', 'max'],
@@ -159,7 +159,7 @@ pkg.contributes = {
 			},
 			'explainYourself.codexEffort': { type: 'string', default: '', description: 'Effort level of everything the extension runs in Codex, such as "medium" or "high"; the levels depend on the model. Empty: the effort of your Codex config.' },
 			'explainYourself.newAgentEffort': { type: 'string', default: '', description: 'Effort level of the agents started without a coding session, where it should differ: new reviews and their updates, separate passes and the deep check. Applies to the agent of explainYourself.newAgent. Empty: the effort set for that agent.' },
-			'explainYourself.codexModel': { type: 'string', default: '', description: 'Codex model for reviews that run in Codex: those that fork or continue a Codex session, and new reviews when explainYourself.newAgent is codex. For example "gpt-6.3-astra". Empty: the model of your Codex config.' },
+			'explainYourself.codexModel': { type: 'string', default: 'gpt-6.3-astra', description: 'Codex model for reviews that run in Codex: those that fork or continue a Codex session, and new reviews when explainYourself.newAgent is codex. For example "gpt-6-luna". Empty: the model of your Codex config.' },
 			'explainYourself.newAgent': { type: 'string', enum: ['claude', 'codex'], enumDescriptions: ['Claude Code', 'Codex'], default: 'claude', description: 'Agent for reviews that continue no session: a new agent, or no session wrote the changes. Reviews that fork a session run in that session\'s agent, and updates in the review\'s.' },
 			'explainYourself.reviewers': {
 				type: 'string',

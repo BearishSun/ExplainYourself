@@ -170,6 +170,7 @@ This takes the `explain-yourself` skill, once per agent: **Install for Claude Co
 - **Message.** `--message "<text>"` or `--message-file <file>` adds to the reviewer's prompt. The reviewer takes it as context: it still reports a problem that the message says is none. In an update, it is where the session says which findings it left and why; the reviewer removes those whose reason holds.
 - **Settings.** Agents, models, effort levels and checks are those of the extension. It keeps a copy for the command line in `~/.explainyourself/settings.json`, written when VS Code starts and when a setting changes.
 - **Permissions.** Claude Code asks once whether the session may use the skill, and may ask again for `update`, because the skill's permission ends with the turn that loaded it.
+- **Submodules.** The session may select the submodules that hold its changes, in the `explainyourself/settings.json` of the git data, because a new worktree starts without a selection. If that worktree is already open in VS Code, reload the window to see the new selection.
 - **Cost.** A fork carries the whole session along, so a review from a very long session costs more. `--new-agent` avoids that.
 - **Codex** runs commands in a sandbox without network, so the skill has it ask to run these outside the sandbox.
 - **Perforce.** The commands take `--p4-change <number>`, and `review` also `--p4-base shelf|depot`.
@@ -207,6 +208,28 @@ The other pages steer the reviews of the open repository. What you save there go
 
 If a commit fails in one repository, for example in a hook, the repositories above it are not committed, and the window says which ones were. After a commit that leaves no changes, the review is put aside (`.git/explainyourself/review.committed.json`) and the panel is ready for the next change set. Perforce changelists are submitted with p4, not from here.
 
+
+## Review history
+
+A repository holds one review at a time: an update takes out the findings that no longer hold, and a new review or a commit ends it. What happened to each review is kept in `~/.explainyourself/history`, for all repositories, so it is still there after a worktree is removed. Every review has one JSON file, named by its date and id, and each run of the reviewer adds to it:
+
+- the repository, working tree and branch or changelist, the coding session that wrote the changes with its agent and model, and the title and files of the change set;
+- each run: when, by which model, the message the session passed on, and the verdicts of the checks after it;
+- each finding: its rule tag, severity, text, place and code when it was found, what it said before an update reworded it, and its `status`.
+
+| Status | |
+| --- | --- |
+| `open` | In the review when it was last seen. |
+| `fixed` | It was a problem, and the edits solved it. `reason` says how. |
+| `rejected` | It was no problem, or was left on purpose. `reason` says why. |
+| `obsolete` | Its code is gone, for another reason. |
+| `committed` | Its code was committed with the finding open. |
+| `replaced` | A new review took the place of the one it was in. |
+| `dropped` | It left the review without a word from the agent, such as when a pass ran again and did not report it again. |
+
+The agent that updates the review decides between the first outcomes, so they are its judgment. A review that was committed outside the commit window is closed when the next review of that working tree is written; until then, and when the worktree is removed or a changelist is submitted, its findings stay `open`. A review from before the history existed joins it with its next update, or when it is replaced or committed.
+
+The files hold code of your repositories and never leave your computer. Nothing removes them; delete the ones you do not want to keep.
 
 ## When files change after the review
 
@@ -273,7 +296,7 @@ After the agent returns the review, the extension checks that its sections cover
 
 With several Claude Code profiles, such as a work account in `~/.claude-work`, a repository names its profile in `.claude/profile`: a file containing `work` selects `~/.claude-work`, and in general `<name>` selects `~/.claude-<name>`. Without the file, or when that folder does not exist, the default profile is used (`CLAUDE_CONFIG_DIR`, or `~/.claude`). The extension then searches that profile's transcripts, runs every review agent in it (so a forked session continues under the same account), shows its account and profile name in the status bar and the Review panel, and installs `/explain-yourself` there.
 
-Claude review agents use Sonnet 5.5 (`claude-sonnet-5-5`) unless `explainYourself.model` says otherwise, and Codex agents the model of `explainYourself.codexModel`; choose both, and the effort levels, in the [settings screen](#settings-screen). Below the buttons, the panel shows the chosen models. With the review, it shows the agent and model that wrote it, and the cost. Runs that resume or fork a session report the session's whole cost, so for those the extension estimates the run's share from its token counts and shows it with ≈.
+Claude review agents use Opus 5.6 (`claude-opus-5-6`) unless `explainYourself.model` says otherwise, and Codex agents Astra 6.3 (`gpt-6.3-astra`) unless `explainYourself.codexModel` does; choose both, and the effort levels, in the [settings screen](#settings-screen). Below the buttons, the panel shows the chosen models. With the review, it shows the agent and model that wrote it, and the cost. Runs that resume or fork a session report the session's whole cost, so for those the extension estimates the run's share from its token counts and shows it with ≈.
 
 Agents run read-only: `Read`, `Grep`, `Glob`, and read-only git commands (Codex agents: its read-only sandbox). The review is stored in `.git/explainyourself/review.json`, next to the annotated diff the agent reads (`changes.txt`) and the last prompt sent to the agent (`prompt.md`; open it with the **Prompt** link in the panel or **ExplainYourself: Show Last Prompt Sent to the Agent**).
 
@@ -295,9 +318,9 @@ Review sessions show up in Codex's session list, like Claude Code review session
 
 | Setting | Default | |
 | --- | --- | --- |
-| `explainYourself.model` | `claude-sonnet-5-5` | Claude model for reviews that run in Claude Code, e.g. `opus`. Empty: the Claude Code default. |
+| `explainYourself.model` | `claude-opus-5-6` | Claude model for reviews that run in Claude Code, e.g. `claude-sonnet-5-6`. Empty: the Claude Code default. |
 | `explainYourself.effort` | (Claude Code settings) | Effort level of everything the extension runs in Claude Code: `low`, `medium`, `high`, `xhigh` or `max`. Empty: the effort of your Claude Code settings. |
-| `explainYourself.codexModel` | (Codex config) | Codex model for reviews that run in Codex, e.g. `gpt-6.3-astra`. |
+| `explainYourself.codexModel` | `gpt-6.3-astra` | Codex model for reviews that run in Codex, e.g. `gpt-6-luna`. Empty: the model of your Codex config. |
 | `explainYourself.codexEffort` | (Codex config) | Effort level of everything the extension runs in Codex; the levels depend on the model. |
 | `explainYourself.newAgent` | `claude` | Agent for reviews that continue no session: `claude` or `codex`. |
 | `explainYourself.newAgentEffort` | (as the agent) | Effort level of agents started without a coding session, for the agent of `newAgent`. |

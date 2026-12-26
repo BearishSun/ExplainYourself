@@ -478,6 +478,8 @@ function normalizeFile(root: string, raw: string): string {
 export function applyFindings(review: Review, root: string, reviewer: { id: string }, files: readonly string[], raw: unknown): { added: number; summary: string } {
 	const mine = new Set(files);
 	const sections = review.categories.flatMap((c) => c.sections);
+	// A finding it reports again in the same words is the one it reported before.
+	const keys = new Map(findingsOf(review, reviewer.id).map((c) => [c.text, c.key]));
 	for (const s of sections) {
 		if (mine.has(s.file) && s.concerns) {
 			const kept = s.concerns.filter((c) => c.source !== reviewer.id);
@@ -492,6 +494,11 @@ export function applyFindings(review: Review, root: string, reviewer: { id: stri
 	const add = (target: ReviewSection | ReviewCategory, concern: Concern): boolean => {
 		if ((target.concerns ?? []).some((c) => c.text === concern.text)) {
 			return false;
+		}
+		const key = keys.get(concern.text);
+		if (key) {
+			concern.key = key;
+			keys.delete(concern.text);
 		}
 		target.concerns = bySeverity([...(target.concerns ?? []), concern]);
 		return true;
