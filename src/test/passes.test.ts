@@ -166,6 +166,13 @@ test('a pass prompt works from the session, names the project instructions, the 
 
 	assert.ok(!resumed.includes('## Review rules'), 'the session that wrote the review has its rules');
 
+	// Passes are told to leave generated files alone when the change set has some.
+	const generated = { ...changes, files: [...changes.files, { path: 'Scripts/Mesh.generated.cs', status: 'modified' as const, added: 1, removed: 0 }] };
+	assert.ok(!resumed.includes('Do not check generated files'));
+	assert.ok(buildPassPrompt(pass, generated, r, guidance, { kind: 'resumed' }).includes('- Do not check generated files, those with ".generated." in their name'));
+	const whole = buildPrompt('/r', generated, { kind: 'fresh', sessions: [] }, guidance);
+	assert.ok(whole.includes('- Scripts/Mesh.generated.cs (modified, +1 -0; generated, not reviewed)') && whole.includes('- Generated files: a file with ".generated." in its name'));
+
 	// A new agent for the passes reads the review, the diff and the rules of the review first. Its later passes go on from there.
 	const started = buildPassPrompt(pass, changes, r, guidance, { kind: 'fresh', root: '/r', reviewFile: 'review.json' });
 	assert.ok(started.includes('You wrote neither the code nor the review'));

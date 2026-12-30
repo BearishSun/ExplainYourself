@@ -18,8 +18,14 @@ h3 { margin: 22px 0 6px; font-size: 1.05em; font-weight: 600; }
 }
 #message:focus { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
 .suggest { min-height: 1.5em; margin: 4px 0 10px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.level-row { display: flex; align-items: baseline; gap: 8px; margin: 6px 0; }
-.level-row select { background: var(--vscode-dropdown-background); color: var(--vscode-dropdown-foreground); border: 1px solid var(--vscode-dropdown-border, transparent); padding: 2px 4px; }
+.level-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; margin: 6px 0; }
+.levels { display: inline-flex; border: 1px solid var(--vscode-dropdown-border, var(--vscode-panel-border)); border-radius: 3px; overflow: hidden; }
+.levels label { position: relative; padding: 3px 10px; cursor: pointer; background: var(--vscode-dropdown-background); color: var(--vscode-dropdown-foreground); }
+.levels label + label { border-left: 1px solid var(--vscode-dropdown-border, var(--vscode-panel-border)); }
+.levels label:has(:checked) { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
+.levels label:has(:focus-visible) { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+/* The label shows the choice; the input stays there for the keyboard and screen readers. */
+.levels input { position: absolute; opacity: 0; pointer-events: none; }
 .preview { margin: 4px 0 10px; overflow-wrap: anywhere; }
 .left { margin: 8px 0; padding: 6px 8px; border: 1px solid var(--vscode-editorWarning-foreground); border-radius: 3px; }
 .actions { margin-top: 10px; display: flex; align-items: center; gap: 6px; }

@@ -70,7 +70,25 @@ export async function loadSubmoduleSelection(gitDir: string): Promise<string[] |
 	}
 }
 
-export async function saveSubmoduleSelection(gitDir: string, submodules: string[]): Promise<void> {
+export function saveSubmoduleSelection(gitDir: string, submodules: string[]): Promise<void> {
+	return saveSetting(gitDir, 'submodules', submodules);
+}
+
+/** The review that focus mode is on for, by the time it was generated. A new review starts without it. */
+export async function loadFocusMode(gitDir: string): Promise<string | undefined> {
+	try {
+		const { focusMode } = JSON.parse(await fs.readFile(settingsPath(gitDir), 'utf8'));
+		return typeof focusMode === 'string' ? focusMode : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+export function saveFocusMode(gitDir: string, generatedAt: string | undefined): Promise<void> {
+	return saveSetting(gitDir, 'focusMode', generatedAt);
+}
+
+async function saveSetting(gitDir: string, key: string, value: unknown): Promise<void> {
 	await fs.mkdir(reviewDir(gitDir), { recursive: true });
 	let data: Record<string, unknown> = {};
 	try {
@@ -78,7 +96,7 @@ export async function saveSubmoduleSelection(gitDir: string, submodules: string[
 	} catch {
 		// First save.
 	}
-	data.submodules = submodules;
+	data[key] = value;
 	await fs.writeFile(settingsPath(gitDir), JSON.stringify(data, null, '\t'));
 }
 

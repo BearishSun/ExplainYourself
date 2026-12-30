@@ -89,8 +89,7 @@
 	 * among them: the color of the warning icon tells those.
 	 */
 	const WHY = {
-		api: { label: 'API', title: 'Public API or architecture' },
-		sample: { label: 'Sample', title: 'Implementation picked at random, so you can check on the reviewers' }
+		api: { label: 'API', title: 'Public API or architecture' }
 	};
 
 	/** One section of the review. Among the sections of high importance it also says why it is there. */
@@ -312,18 +311,19 @@
 				${reviewers}
 			</div>`);
 
-			// A category lists the sections that need a human first, under their own heading: public API and
-			// architecture, critical and medium findings, code a reviewer asks to be read, and the sample of the
-			// implementation. Each of the two regions has its heading whenever it has sections, so that a category
+			// A category lists its sections in reading order. In focus mode, the ones that need a human come first,
+			// under their own heading: public API and architecture, critical and medium findings, and code a reviewer
+			// asks to be read. Each of the two regions has its heading whenever it has sections, so that a category
 			// with one region still says which one it is.
-			const focusTitle = `What needs you most: public API and architecture, critical and medium findings, code a reviewer asks you to read, and a ${s.focus.percent}% sample of the implementation, picked at random so you can check on the reviewers`;
+			const focusTitle = 'What needs you most: public API and architecture, critical and medium findings, and code a reviewer asks you to read';
+			parts.push(`<div class="view-options"><label title="Separates the sections of each category by importance: public API and architecture, critical and medium findings, and code a reviewer asks you to read come first. Off: sections are in reading order. Applies to this review."><input type="checkbox" data-focus-mode ${s.focusMode ? 'checked' : ''}> Focus mode</label></div>`);
 			for (const c of r.categories) {
 				const open = expanded.has(c.id);
 				const done = c.total > 0 && c.staged === c.total;
 				const first = c.sections.filter((sec) => sec.focus.length);
 				const rest = c.sections.filter((sec) => !sec.focus.length);
 				const cards = (list, focus) => `<div class="sections">${list.map((sec) => sectionCard(sec, w, focus)).join('')}</div>`;
-				const regions =
+				const regions = !s.focusMode ? cards(c.sections, false) :
 					(first.length ? `<div class="region-head focus-head" title="${focusTitle}"><span class="region-name">High importance</span><span class="count">${c.focus.staged}/${c.focus.total}</span></div>${cards(first, true)}` : '') +
 					(rest.length
 						? `<div class="region-head" title="Implementation that nothing singles out, and unchanged context"><span class="region-name">Regular importance</span><span class="count">${c.staged - c.focus.staged}/${c.total - c.focus.total}</span></div>${cards(rest, false)}`
@@ -456,6 +456,7 @@
 				run('explainYourself.setSubmodules', paths);
 			})
 		);
+		root.querySelector('[data-focus-mode]')?.addEventListener('change', (e) => run('explainYourself.setFocusMode', /** @type {HTMLInputElement} */ (e.target).checked));
 		root.querySelectorAll('[data-open]').forEach((b) =>
 			b.addEventListener('click', (e) => {
 				e.preventDefault();

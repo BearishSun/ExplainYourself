@@ -2,6 +2,7 @@ import { promises as fs } from 'fs';
 import { builtinText } from './builtin';
 import * as path from 'path';
 import { ChangeSet } from './changes';
+import { isGeneratedFile } from './focus';
 import { ReviewGuidance } from './guidance';
 import { findingRules, messageNote, sourceNote } from './prompt';
 import { reviewersFile, userReviewersFile } from './reviewers';
@@ -254,7 +255,7 @@ ${pass.instructions}
 ${rules}${instructions}${scrutinyNote(guidance)}${areas}## How to work
 ${work}
 - In a file of low scrutiny, report only critical findings.
-- Report only what you confirmed in the code. Say when and how the problem happens: which input, state or order of calls.
+${changes.files.some((f) => isGeneratedFile(f.path)) ? '- Do not check generated files, those with ".generated." in their name, and report nothing about them. The annotated diff leaves out their content.\n' : ''}- Report only what you confirmed in the code. Say when and how the problem happens: which input, state or order of calls.
 - Leave out what the review already reports: ${mode.kind === 'resumed' ? 'the findings you gave when you wrote it and in earlier passes' : mode.kind === 'continued' ? 'the "concerns" of its sections and categories, and what you reported in earlier passes' : 'the "concerns" of its sections and categories'}, also when you would word it better. Report something again only when it is more severe than the review says, and then say what makes it so.
 - An empty list of findings is a good result. Do not invent problems to have something to report.
 

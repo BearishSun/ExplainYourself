@@ -225,8 +225,6 @@ details.category.done .cat-title { color: var(--vscode-descriptionForeground); t
 .why { display: inline-block; padding: 0 5px; border-radius: 3px; font-size: 0.75em; font-weight: 600; line-height: 1.5; vertical-align: 1px; text-transform: uppercase; letter-spacing: 0.03em; border: 1px solid currentColor; }
 .why-api { color: var(--vscode-textLink-foreground); }
 
-.why-sample { color: var(--vscode-descriptionForeground); }
-
 .reviewers { margin: 6px 0 2px; }
 /* One line per pass or reviewer. The badge is fixed width, so the names line up. */
 .check > summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 7px; padding: 2px 0; }
@@ -242,7 +240,11 @@ details.category.done .cat-title { color: var(--vscode-descriptionForeground); t
 .check-body { margin: 2px 0 8px calc(1.9em + 7px); }
 .reviewers > .muted { margin-top: 4px; }
 .nearby { cursor: help; }
-/* Headings of the two groups of sections inside a category: a full-width bar, the one of high importance in the accent color. */
+/* The row above the categories with what changes how they are listed. */
+.view-options { display: flex; justify-content: flex-end; margin: 10px 0 -2px; }
+.view-options label { display: flex; align-items: center; gap: 5px; cursor: pointer; }
+.view-options input { margin: 0; accent-color: var(--vscode-button-background); }
+/* In focus mode, headings of the two groups of sections inside a category: a full-width bar, the one of high importance in the accent color. */
 .region-head { display: flex; align-items: center; gap: 8px; margin: 14px 0 6px; padding: 5px 10px; border-radius: 3px; border-left: 4px solid var(--vscode-descriptionForeground); background: rgba(128, 128, 128, 0.14); font-size: 1.05em; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--vscode-foreground); cursor: default; }
 .region-head .count { margin-left: auto; font-size: 0.9em; font-weight: normal; letter-spacing: 0; opacity: 0.85; }
 .region-head.focus-head { border-left-color: var(--vscode-textLink-foreground); background: color-mix(in srgb, var(--vscode-textLink-foreground) 22%, transparent); }

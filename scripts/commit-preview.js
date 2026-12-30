@@ -29,7 +29,6 @@ const state = {
 		{ path: 'Framework/Dependencies/Clean', branch: null, commits: false, staged: [], unstaged: [], pins: [] }
 	],
 	suggestion: process.env.PREVIEW_RUNNING ? { running: true, status: 'Bash git diff --cached --stat' } : { running: false, text: 'Feature: MacOS support for unbuffered file reads, and:\n - Project library reimport pins resources before use' },
-	level: 'arch',
 	levels: [
 		{ id: 'full', label: 'Full', detail: 'Every change was read.' },
 		{ id: 'partial', label: 'Partial', detail: 'The API and architecture, and part of the implementation.' },

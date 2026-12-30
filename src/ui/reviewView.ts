@@ -113,13 +113,14 @@ export class ReviewView implements vscode.WebviewViewProvider {
 		const review = s.review;
 		let staged = 0;
 		let total = 0;
+		const focusMode = s.focusMode;
 		const reasons = s.focusReasons();
 
 		// Findings name the pass or the reviewer that reported them.
 		const sources = findingSources(review);
 		const findings = (list: Concern[] | undefined) => bySeverity(list ?? []).map((c) => ({ tag: c.tag, text: c.text, level: levelOf(c), source: c.source ? (sources.get(c.source) ?? c.source) : undefined }));
 		const categories = (review?.categories ?? []).map((c) => {
-			const sections = focusFirst(c.sections, reasons).map((sec) => {
+			const sections = (focusMode ? focusFirst(c.sections, reasons) : c.sections).map((sec) => {
 				const range = s.newRange(sec);
 				const status = s.sectionStatus(sec);
 				if (status !== 'context') {
@@ -146,7 +147,7 @@ export class ReviewView implements vscode.WebviewViewProvider {
 				};
 			});
 			const counted = sections.filter((x) => x.status !== 'context');
-			// The sections of high importance: those that need a human most, which the category lists first.
+			// The sections of high importance: those that need a human most, which the category lists first in focus mode.
 			const first = counted.filter((x) => x.focus.length > 0);
 			return {
 				focus: { staged: first.filter((x) => x.status === 'staged').length, total: first.length },
@@ -202,7 +203,7 @@ export class ReviewView implements vscode.WebviewViewProvider {
 				codexEffort: config().get<string>('codexEffort', ''),
 
 				canCommit: !!repo && !repo.p4,
-				focus: { percent: config().get<number>('spotCheckPercent', 8) },
+				focusMode,
 				generation: g ? { running: !g.done, followUp: !!g.followUp, log: g.log.slice(-40), error: g.error } : null,
 				review: review
 					? {

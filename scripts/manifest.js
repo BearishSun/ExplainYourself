@@ -173,13 +173,6 @@ pkg.contributes = {
 				default: true,
 				description: 'After a new review, check the code again in passes: one agent looks for one kind of problem per pass (correctness, architecture, performance, documentation, code style, and the passes of the repository) and adds its findings. A new agent that wrote the review runs them itself; after a review by a fork of the coding session, a new agent is started for them. Off: the review checks for the same kinds of problems while it is written, in one turn, which is cheaper and less thorough.'
 			},
-			'explainYourself.spotCheckPercent': {
-				type: 'number',
-				default: 8,
-				minimum: 0,
-				maximum: 100,
-				description: 'Percentage of the changed implementation lines that the "High importance" region of the categories includes as a random sample, next to the public API and the code with findings. Read the sample to judge how well the reviewer agents do their job.'
-			},
 			'explainYourself.sessionSearchDays': { type: 'number', default: 14, description: 'How many days of Claude Code and Codex session transcripts to search for the session that wrote the changes.' },
 			'explainYourself.askForSession': { type: 'boolean', default: true, description: 'Before generating a review, choose which coding session writes it, or a new agent. The sessions that wrote the most of the uncommitted lines come first. Each session is forked by its own agent, Claude Code or Codex, with that agent\'s model. When off, the best session is used without asking, or a new agent starts when no session wrote any of the lines.' },
 			'explainYourself.diffAlgorithm': { type: 'string', enum: ['histogram', 'patience', 'myers', 'minimal'], default: 'histogram', description: 'Diff algorithm used to compute hunks.' },

@@ -17,7 +17,7 @@ import { P4Base, P4Shadow } from '../core/p4shadow';
 import { historyDir } from '../core/history';
 import { sessionCacheDir, warmSessionDigests } from '../core/sessions';
 import { adoptSnapshot, computeFingerprints, DELETED, loadReview, Review, ReviewCategory, ReviewSection, reviewDir, saveReview, SectionNote } from '../core/review';
-import { loadSubmoduleSelection, saveSubmoduleSelection, Workspace } from '../core/workspace';
+import { loadFocusMode, loadSubmoduleSelection, saveFocusMode, saveSubmoduleSelection, Workspace } from '../core/workspace';
 import { config, log } from './util';
 
 /** A change outside the review's sections, as a section that holds only that change, so it can be staged like one. */
@@ -106,13 +106,38 @@ export class AppState implements vscode.Disposable {
 	/** The sections that need a human most, each with the reasons why. Every category lists its own first. */
 	focusReasons(): Map<string, FocusReason[]> {
 		const review = this.review;
-		return review ? focusSections(review, (s) => this.changedLines(s).changed, config().get<number>('spotCheckPercent', 8)) : new Map();
+		return review ? focusSections(review, (s) => this.changedLines(s).changed) : new Map();
 	}
 
-	/** The review's sections in the order the panel lists them: category by category, the sections of high importance of each first. */
+	/** Generation time of the review that focus mode is on for. */
+	private focusFor?: string;
+
+	/** Whether the panel separates the sections of each category by importance. Off for a new review. */
+	get focusMode(): boolean {
+		return !!this.review && this.focusFor === this.review.generatedAt;
+	}
+
+	/** Turns focus mode on or off for the current review. */
+	async setFocusMode(on: boolean): Promise<void> {
+		if (!this.repo || !this.review) {
+			return;
+		}
+		this.focusFor = on ? this.review.generatedAt : undefined;
+		this.reviewEmitter.fire();
+		await saveFocusMode(this.repo.gitDir, this.focusFor);
+	}
+
+	/**
+	 * The review's sections in the order the panel lists them, category by category: the reading order of the
+	 * review, or in focus mode the sections of high importance of each category first.
+	 */
 	sectionsInViewOrder(): ReviewSection[] {
+		const categories = this.review?.categories ?? [];
+		if (!this.focusMode) {
+			return categories.flatMap((c) => c.sections);
+		}
 		const reasons = this.focusReasons();
-		return (this.review?.categories ?? []).flatMap((c) => focusFirst(c.sections, reasons));
+		return categories.flatMap((c) => focusFirst(c.sections, reasons));
 	}
 
 	async openRepository(dir: string): Promise<void> {
@@ -307,6 +332,7 @@ export class AppState implements vscode.Disposable {
 		const repo = this.repo;
 		const review = (await loadReview(repo.gitDir)) ?? undefined;
 		const reviewerConfig = await loadReviewerConfig(repo.parts().map((p) => ({ prefix: p.prefix, root: p.repo.root }))).catch(() => undefined);
+		const focusFor = await loadFocusMode(repo.gitDir);
 		const snapshots = new Map<string, string>();
 		for (const file of new Set(review?.categories.flatMap((c) => c.sections.map((s) => s.file)))) {
 			const fp = review!.fingerprints[file];
@@ -316,6 +342,7 @@ export class AppState implements vscode.Disposable {
 			}
 		}
 		this.review = review;
+		this.focusFor = focusFor;
 		this.reviewerConfig = reviewerConfig;
 		this.newRanges.clear();
 		this.noteLines.clear();

@@ -66,7 +66,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Explai
 	const reviewView = new ReviewView(context.extensionUri, state, account);
 	const tree = new ChangesTree(state);
 	const treeView = vscode.window.createTreeView('explainYourself.changes', { treeDataProvider: tree, canSelectMany: true });
-	const commitPanel = new CommitPanel(context.extensionUri, state, account, context.globalState);
+	const commitPanel = new CommitPanel(context.extensionUri, state, account);
 
 	const setupPanel = new SetupPanel(context.extensionUri, state, account);
 	context.subscriptions.push(state, account, diffs, treeView, commitPanel, setupPanel);
@@ -407,6 +407,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Explai
 	register('explainYourself.generateFromSession', () => startGeneration({ kind: 'auto' }, true));
 	register('explainYourself.cancelGeneration', () => state.cancelGeneration());
 	register('explainYourself.setSubmodules', (paths: string[]) => state.setSubmodules(paths));
+	register('explainYourself.setFocusMode', (on: boolean) => state.setFocusMode(on));
 	register('explainYourself.selectSubmodules', async () => {
 		const repo = requireRepo();
 		if (!repo) {

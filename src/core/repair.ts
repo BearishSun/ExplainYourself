@@ -1,6 +1,7 @@
 import { ChangeSet, decode } from './changes';
 import { changedLines, findCoverage, UncoveredChange } from './coverage';
 import { FileDiff, Hunk, LineRange } from './diff';
+import { isGeneratedFile } from './focus';
 import { Review, ReviewCategory, ReviewSection } from './review';
 
 /** Most diff lines shown per uncovered change; the agent reads the rest from the file. */
@@ -37,13 +38,13 @@ export function sectionHeight(diff: FileDiff | undefined, section: ReviewSection
 	return r.end - r.start + 1 + Math.max(0, removed - added);
 }
 
-/** Sections of a new review too long to read without scrolling. Binary files are left out. */
+/** Sections of a new review too long to read without scrolling. Binary files and generated ones, which nobody reads, are left out. */
 export function longSections(review: Review, changes: ChangeSet): LongSection[] {
 	const result: LongSection[] = [];
 	for (const category of review.categories) {
 		category.sections.forEach((section, i) => {
 			const diff = changes.diffs.get(section.file);
-			const lines = diff?.binary ? 0 : sectionHeight(diff, section);
+			const lines = diff?.binary || isGeneratedFile(section.file) ? 0 : sectionHeight(diff, section);
 			if (lines > MAX_SECTION_LINES) {
 				result.push({ category, section, lines, next: category.sections[i + 1]?.id });
 			}

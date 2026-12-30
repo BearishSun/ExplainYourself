@@ -203,11 +203,18 @@ export async function run(): Promise<void> {
 		check(state.uncovered.length === 1 && state.uncovered[0].line === 26, `one uncovered change at line 26 (got ${JSON.stringify(state.uncovered)})`);
 		check(state.sectionStatus(state.findSection('c1s2')!.section) === 'pending', 'section pending before staging');
 
-		// The sections of high importance are the API section, the one with a critical finding, and a sample of the rest: one
-		// of the three other sections, as each holds more than 8% of their lines.
+		// The sections of high importance are the API section and the one with a critical finding. Sections are in the
+		// order of the review until focus mode is turned on, which holds for this review only.
 		const focused = [...state.focusReasons().keys()];
-		check(focused.length === 3 && focused.includes('c1s1') && focused.includes('c3s1'), `of high importance are the API, the critical and one sampled section (${focused})`);
-		check(state.sectionsInViewOrder().map((s) => s.id).join() === 'c1s1,c1s2,c2s1,c3s1,c4s1', 'every section is listed, those of high importance in a category first');
+		check(focused.join() === 'c1s1,c3s1', `of high importance are the API and the critical section (${focused})`);
+		const order = () => state.sectionsInViewOrder().map((s) => s.id).join();
+		const reading = state.review!.categories.flatMap((c) => c.sections.map((s) => s.id)).join();
+		check(!state.focusMode && order() === reading, 'a new review lists its sections in reading order');
+		await vscode.commands.executeCommand('explainYourself.setFocusMode', true);
+		await state.reloadReview();
+		check(state.focusMode && order() === 'c1s1,c1s2,c2s1,c3s1,c4s1', 'focus mode is kept, and lists the sections of high importance in a category first');
+		await vscode.commands.executeCommand('explainYourself.setFocusMode', false);
+		check(!state.focusMode, 'focus mode is off again');
 		const stageButtons = (buttons: string[]) => buttons.filter((b) => b === 'Stage').length;
 		const reviewButtons = await waitFor(() => (stageButtons(api.reviewView.renderedButtons) === 5 ? api.reviewView.renderedButtons : undefined), 'review rendered', 5000).catch(
 			() => api.reviewView.renderedButtons

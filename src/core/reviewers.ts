@@ -3,7 +3,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { AgentKind, AgentModels, AgentPaths, AgentProgress, AgentRun, effortOf, isMissingSession, runAgent } from './agent';
 import { ChangeSet } from './changes';
-import { isApiSection } from './focus';
+import { isApiSection, isGeneratedFile } from './focus';
 import { ReviewGuidance } from './guidance';
 import { findingRules, messageNote, sourceNote } from './prompt';
 import { bySeverity, Concern, concerns, findingsOf, maxLevel, Review, ReviewCategory, ReviewerRun, ReviewSection } from './review';
@@ -240,11 +240,14 @@ export async function loadReviewerConfig(parts: readonly { prefix: string; root:
 /**
  * The scrutiny of a file and the reviewer it goes to: each from the last area that matches the file and sets
  * it, as in a .gitignore or CODEOWNERS file. Without one, the scrutiny is medium and the reviewer the general
- * one. Null: no reviewer.
+ * one. Null: no reviewer, which is always so for generated files.
  */
 export function assignFile(config: ReviewerConfig, file: string): { scrutiny: Scrutiny; reviewer: string | null } {
 	let scrutiny: Scrutiny = 'medium';
 	let reviewer: string = GENERAL_REVIEWER;
+	if (isGeneratedFile(file)) {
+		return { scrutiny, reviewer: null };
+	}
 	for (const area of config.areas) {
 		if (area.match.test(file)) {
 			scrutiny = area.scrutiny ?? scrutiny;
@@ -432,7 +435,7 @@ You review the files that no specialized reviewer covers.`;
 			: '';
 	return `${REVIEW_PROMPT_START} A review that explains this change set exists already. Your part, as the "${task.reviewer.name}" reviewer, is to check the implementation in the files listed below and to report what is wrong with it.
 
-The human reviewer reads the public API, the code with critical or medium findings, and a small sample of the rest. Everything else in your files they accept on your word, so be thorough: a problem you miss is merged.
+The human reviewer may read only the public API and the code with critical or medium findings. Everything else in your files they then accept on your word, so be thorough: a problem you miss is merged.
 
 ## Inputs
 - Repository root: ${root}

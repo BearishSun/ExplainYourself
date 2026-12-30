@@ -125,7 +125,7 @@ fs.appendFileSync(
 
 function print(review, diffs) {
 	const changed = (s) => changedLines(diffs.get(s.file), s.newRange, s.oldRange).changed;
-	const focus = focusSections(review, changed, 10);
+	const focus = focusSections(review, changed);
 	for (const c of review.categories) {
 		console.log(`## ${c.title}`);
 		(c.concerns ?? []).forEach((x) => console.log(`  check ${x.severity} [${x.tag}]${x.source ? ` (${x.source})` : ''} ${x.text}`));

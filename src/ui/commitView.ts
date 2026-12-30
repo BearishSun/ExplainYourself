@@ -12,16 +12,13 @@ import { errorMessage, log } from './util';
 
 type CommitMessage =
 	| { type: 'ready' }
-	| { type: 'commit'; message: string; level: ReviewLevel }
+	| { type: 'commit'; message: string; /** Empty until the user chose one. */ level: ReviewLevel | '' }
 	| { type: 'regenerate' }
 	| { type: 'refresh' }
 	| { type: 'stageAll'; repo: string }
 	| { type: 'open'; repo: string; path: string; staged: boolean }
-	| { type: 'level'; level: ReviewLevel }
 	| { type: 'cancel' }
 	| { type: 'error'; message: string };
-
-const LEVEL_KEY = 'explainYourself.reviewLevel';
 
 /** What a commit plan stages and records, to tell whether a suggested message still describes it. */
 function signature(plan: CommitPlan): string {
@@ -42,18 +39,13 @@ export class CommitPanel implements vscode.Disposable {
 	private refreshTimer?: NodeJS.Timeout;
 	private readonly disposables: vscode.Disposable[] = [];
 
-	constructor(private readonly extensionUri: vscode.Uri, private readonly state: AppState, private readonly account: ClaudeAccount, private readonly memento: vscode.Memento) {
+	constructor(private readonly extensionUri: vscode.Uri, private readonly state: AppState, private readonly account: ClaudeAccount) {
 		this.disposables.push(state.onDidChangeRepo(() => this.scheduleRefresh()));
 	}
 
 	dispose(): void {
 		this.disposables.forEach((d) => d.dispose());
 		this.panel?.dispose();
-	}
-
-	private get level(): ReviewLevel {
-		const saved = this.memento.get<ReviewLevel>(LEVEL_KEY);
-		return REVIEW_LEVELS.some((l) => l.id === saved) ? saved! : 'full';
 	}
 
 	/** Opens the commit window, or brings it to the front, and asks the agent for a message. */
@@ -103,8 +95,6 @@ export class CommitPanel implements vscode.Disposable {
 			this.suggest();
 		} else if (m.type === 'refresh') {
 			await this.refresh();
-		} else if (m.type === 'level') {
-			await this.memento.update(LEVEL_KEY, m.level);
 		} else if (m.type === 'cancel') {
 			this.panel?.dispose();
 		} else if (m.type === 'stageAll' && repo) {
@@ -152,7 +142,6 @@ export class CommitPanel implements vscode.Disposable {
 				root: path.basename(repo.root),
 				repos: plan.repos.map((r) => ({ path: r.path, branch: r.branch, staged: r.staged, unstaged: r.unstaged, pins: r.pins, commits: r.commits })),
 				suggestion: { text: this.suggestion.text, running: this.suggestion.running, error: this.suggestion.error, status: this.suggestion.status, stale: !!this.suggestion.for && this.suggestion.for !== signature(plan) },
-				level: this.level,
 				levels: REVIEW_LEVELS,
 				committing: this.committing,
 				results: this.results,
@@ -224,9 +213,10 @@ export class CommitPanel implements vscode.Disposable {
 		}
 	}
 
-	private async commit(message: string, level: ReviewLevel): Promise<void> {
+	private async commit(message: string, level: ReviewLevel | ''): Promise<void> {
 		const repo = this.state.repo;
-		if (!repo || this.committing || !message.trim()) {
+		// The window offers no commit without a level; it is never assumed.
+		if (!repo || this.committing || !message.trim() || !level) {
 			return;
 		}
 		this.run?.cancel();
@@ -235,7 +225,6 @@ export class CommitPanel implements vscode.Disposable {
 		this.post();
 		let results: CommitResult[] = [];
 		try {
-			await this.memento.update(LEVEL_KEY, level);
 			results = await commitStaged(repo.root, tagMessage(message, level));
 		} finally {
 			this.committing = false;

@@ -828,6 +828,56 @@ test('coverage repair: lists only the uncovered lines, and merges extended and a
 	assert.deepStrictEqual(coverageGaps(merged.review, changes), []);
 });
 
+test('generated files: listed without their content, covered by one section, and moved along by an update without the agent', async () => {
+	const rows = (n: number, text: string) => Array.from({ length: n }, (_, i) => `${text} ${i + 1}`);
+	const dir = makeRepo({ 'src/a.cpp': 'int a;\n', 'gen/A.generated.cs': lines(...rows(100, 'old')), 'gen/Gone.generated.h': lines(...rows(5, 'gone')) });
+	write(dir, 'src/a.cpp', 'int b;\n');
+	write(dir, 'gen/A.generated.cs', lines(...rows(40, 'old'), ...rows(50, 'new'), ...rows(100, 'old').slice(70)));
+	write(dir, 'gen/B.generated.cpp', lines(...rows(200, 'added')));
+	fs.rmSync(path.join(dir, 'gen/Gone.generated.h'));
+	const repo = await Workspace.open(dir);
+	const changes = await buildChangeSet(repo);
+	const text = fs.readFileSync(changes.annotatedPath, 'utf8');
+	assert.ok(text.includes('int b;') && !/(old|new|added|gone) \d+$/m.test(text), text);
+	assert.ok(text.includes('=== FILE: gen/A.generated.cs (modified)\n(generated file, not reviewed; content not shown: +50 -30. Lines of its section: newStart 1, newEnd 120, oldStart 1, oldEnd 70)'), text);
+	assert.ok(text.includes('+200 -0. Lines of its section: newStart 1, newEnd 200)'), text);
+	assert.ok(text.includes('gen/Gone.generated.h (deleted)\n(generated file, not reviewed; content not shown: +0 -5. Lines of its section: oldStart 1, oldEnd 5)'), text);
+
+	const section = (id: string, file: string, newRange?: object, oldRange?: object) => ({ id, file, title: id, summary: '', newRange, oldRange });
+	const files = ['src/a.cpp', 'gen/A.generated.cs', 'gen/B.generated.cpp', 'gen/Gone.generated.h'];
+	const fingerprints = await computeFingerprints(dir, files);
+	await saveSnapshots(repo.gitDir, dir, files, fingerprints);
+	const review = {
+		version: 1, generatedAt: '', head: repo.head, source: { kind: 'fresh' }, overview: '', files, fingerprints,
+		categories: [
+			{ id: 'c1', title: 'C', oldBehavior: '', newBehavior: '', sections: [section('c1s1', 'src/a.cpp', { start: 1, end: 1 }, { start: 1, end: 1 })] },
+			{ id: 'c2', title: 'Generated files', oldBehavior: '', newBehavior: '', sections: [
+				section('c2s1', 'gen/A.generated.cs', { start: 1, end: 120 }, { start: 1, end: 70 }),
+				section('c2s2', 'gen/B.generated.cpp', { start: 1, end: 200 }),
+				section('c2s3', 'gen/Gone.generated.h', undefined, { start: 1, end: 5 })
+			] }
+		]
+	} as unknown as Review;
+	assert.deepStrictEqual(coverageGaps(review, changes), [], 'the lines the diff gives cover every change');
+	assert.deepStrictEqual(longSections(review, changes), []);
+
+	// Generated again: the section follows the file, and the agent has nothing to do.
+	write(dir, 'gen/B.generated.cpp', lines(...rows(260, 'again')));
+	const later = await buildChangeSet(repo);
+	const plan = await planUpdate(repo, review, (await reviewDelta(repo, review, later))!, later);
+	assert.ok(!needsAgent(plan));
+	assert.deepStrictEqual(plan.base.categories[1].sections[1].newRange, { start: 1, end: 260 });
+	assert.deepStrictEqual(coverageGaps(plan.base, later), []);
+
+	// A new generated file needs a section, not a review.
+	write(dir, 'gen/C.generated.cs', lines(...rows(80, 'third')));
+	const added = await buildChangeSet(repo);
+	const next = await planUpdate(repo, review, (await reviewDelta(repo, review, added))!, added);
+	assert.deepStrictEqual([...next.wholeFiles], ['gen/C.generated.cs']);
+	const update = renderUpdate(next, added);
+	assert.ok(update.includes('=== FILE: gen/C.generated.cs\nGenerated file: do not review it') && !update.includes('third 1'), update);
+});
+
 test('long sections: found by their height in the diff, listed with their changes, and split by the agent', async () => {
 	const body = Array.from({ length: 100 }, (_, i) => `\tstep${i}();`);
 	const dir = makeRepo({ 'a.cpp': lines('void run()', '{', ...body, '}', 'void next()', '{', '}') });

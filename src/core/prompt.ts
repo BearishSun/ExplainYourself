@@ -1,4 +1,5 @@
 import { ChangeSet } from './changes';
+import { isGeneratedFile } from './focus';
 import { ReviewGuidance } from './guidance';
 import { AGENT_NAMES } from './agent';
 import { REVIEW_PROMPT_START, SessionCandidate } from './sessions';
@@ -16,7 +17,7 @@ function fileList(changes: ChangeSet, guidance: ReviewGuidance): string {
 	return changes.files
 		.map((f) => {
 			const scrutiny = guidance.scrutiny?.get(f.path);
-			return `- ${f.path} (${f.status}${f.oldPath ? ` from ${f.oldPath}` : ''}, +${f.added} -${f.removed}${scrutiny ? `; scrutiny: ${scrutiny}` : ''})`;
+			return `- ${f.path} (${f.status}${f.oldPath ? ` from ${f.oldPath}` : ''}, +${f.added} -${f.removed}${scrutiny ? `; scrutiny: ${scrutiny}` : ''}${isGeneratedFile(f.path) ? '; generated, not reviewed' : ''})`;
 		})
 		.join('\n');
 }
@@ -325,7 +326,7 @@ Only the categories and sections that change, by id. Everything you leave out st
 2. Edited code that no section covers, when it differs from ${terms.old}: extend a neighbouring section to cover it (give its id and the new range), or add a new section without an id, in the category it belongs to.
 3. Files to review again in full: give every section the file needs. Give the id of a previous section you keep, with its current lines; previous sections you leave out are removed.
 4. Categories: list the category that holds each section you give, with its "id". Give title, oldBehavior, newBehavior or concerns only when they no longer describe the category after the update. Concerns, when given, replace all of your findings of the category, as for sections. Add a new category, without an id and with title, oldBehavior and newBehavior, only when the new code fits no existing one; give "before" with the id of the category it should precede.
-5. To move a section to another category, list it under that category with its id. "before" with a section id places a section before it; without it, a section keeps its place, and a new one goes after the sections of the same file.
+5. To move a section to another category, list it under that category with its id. "before" with a section id places a section before it; without it, a section keeps its place, and a new one goes after the sections of the same file. Give it for a new section that belongs elsewhere in the reading order.
 6. title and overview (optional): only when the update changes what the change set does.
 7. A category left without sections is removed.
 8. resolved: go through every open finding at the end of the edits file, also those in code the edits do not touch, such as a caller that is now safe because the function it calls changed. List each finding that no longer holds, whoever reported it and also when you leave it out of the concerns you give, with what became of it: "fixed" when it was a problem that the edits solve, "rejected" when it was no problem or is left on purpose for a reason that holds, "obsolete" when its code is gone for another reason. The outcomes show which mistakes were really made, so do not call a finding fixed that was wrong. When you cannot tell from the edits, look at the code. Leave the others out: they stay.

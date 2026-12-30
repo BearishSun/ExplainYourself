@@ -1,8 +1,9 @@
 import { promises as fs } from 'fs';
 import { LineMap, lines } from './anchors';
-import { ChangeSet, renderHunks } from './changes';
+import { ChangeSet, renderHunks, wholeFileRanges } from './changes';
 import { LineRange } from './diff';
 import { renderFindings, Resolution } from './findings';
+import { isGeneratedFile } from './focus';
 import { UpdatedFile } from './prompt';
 import { DELETED, identify, loadSnapshot, Review, ReviewSection } from './review';
 import { hunksInRanges } from './stager';
@@ -62,7 +63,8 @@ async function readText(file: string): Promise<string | null> {
 /**
  * Works out what an update has to re-review. For each changed file, diffs the reviewed copy of the file
  * against its current text: sections those edits touch are affected, the others only move. Files without a
- * reviewed copy, or whose HEAD version moved, are reviewed again in full.
+ * reviewed copy, or whose HEAD version moved, are reviewed again in full. Generated files are not reviewed: the
+ * section of one follows its size, and the agent sees only those that have no section yet.
  */
 export async function planUpdate(repo: Workspace, previous: Review, files: UpdatedFile[], changes: ChangeSet): Promise<UpdatePlan> {
 	const base: Review = JSON.parse(JSON.stringify(previous)) as Review;
@@ -87,6 +89,19 @@ export async function planUpdate(repo: Workspace, previous: Review, files: Updat
 		const snapshot = f.reason === 'modified' && !f.headMoved && fp && fp !== DELETED ? await loadSnapshot(repo.gitDir, fp) : null;
 		// The version the change set was built from: its diffs, and the line numbers the agent gives, refer to it.
 		const current = changes.reviewed.contents.get(f.path)?.toString('utf8') ?? (await readText(repo.absPath(f.path)));
+		if (isGeneratedFile(f.path)) {
+			const sections = sectionsOf(f.path);
+			if (sections.length === 1 && current !== null) {
+				const { newRange, oldRange } = wholeFileRanges(changes.diffs.get(f.path), current);
+				sections[0].newRange = newRange;
+				sections[0].oldRange = oldRange;
+				continue;
+			}
+			plan.deltas.push({ file: f.path, reason: f.reason, whole: 'it is generated', edits: [] });
+			plan.wholeFiles.add(f.path);
+			sections.forEach((s) => plan.affected.add(s.id));
+			continue;
+		}
 		const map = snapshot !== null && current !== null ? LineMap.build(snapshot, current) : null;
 		if (!map || snapshot === null || current === null) {
 			const whole =
@@ -177,7 +192,9 @@ export function renderUpdate(plan: UpdatePlan, changes: ChangeSet): string {
 
 		const sections = located.filter(({ s }) => s.file === d.file);
 		if (d.whole) {
-			out.push(`Review this file again in full, because ${d.whole}. Its diff against ${terms.old} is under "=== FILE: ${d.file}" in the annotated diff.`);
+			out.push(isGeneratedFile(d.file)
+				? `Generated file: do not review it, only give it its one section. The lines of the section are under "=== FILE: ${d.file}" in the annotated diff.`
+				: `Review this file again in full, because ${d.whole}. Its diff against ${terms.old} is under "=== FILE: ${d.file}" in the annotated diff.`);
 			if (sections.length > 0) {
 				out.push('Its sections so far (their line numbers may be outdated). Give the id of each one you keep, with its current lines; sections you leave out are removed:');
 				sections.forEach(({ s, c }) => out.push(describe(s, c)));

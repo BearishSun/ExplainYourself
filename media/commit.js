@@ -11,6 +11,7 @@
 	let edited = vscode.getState()?.edited ?? false;
 	/** The suggestion last put into the message box. */
 	let applied = '';
+	/** How much of the change the user read. Chosen for every commit: nothing is preselected or remembered. */
 	let level = '';
 
 	const post = (type, extra = {}) => vscode.postMessage({ type, ...extra });
@@ -29,7 +30,7 @@
 	/** The first line as it will be committed, with the review tag. */
 	function firstLine() {
 		const line = message.trim().split('\n')[0].replace(/[ \t]*\[review:[^\]\n]*\]/gi, '').trimEnd();
-		return line ? `${line} [review: ${level}]` : '';
+		return line ? `${line} [review: ${level || '…'}]` : '';
 	}
 
 	function files(repo, list, staged) {
@@ -47,7 +48,6 @@
 			return;
 		}
 		const s = state;
-		level ||= s.level;
 		const sug = s.suggestion;
 		// A new suggestion fills the box unless the user wrote something of their own.
 		if (sug.text && sug.text !== applied && (!edited || !message.trim())) {
@@ -72,7 +72,6 @@
 						: committing.length
 							? `<a data-act="regenerate">Write a new suggestion</a>`
 							: '';
-		const levelInfo = s.levels.find((l) => l.id === level);
 
 		const repos = s.repos
 			.filter((r) => r.commits || r.unstaged.length)
@@ -102,9 +101,9 @@
 			${result}
 			<textarea id="message" rows="7" placeholder="${sug.running ? 'The review agent is writing a message. You can also type one.' : 'Commit message'}" ${s.committing ? 'disabled' : ''}></textarea>
 			<div class="suggest small">${suggestLine}</div>
-			<div class="level-row"><label for="level">Reviewed by you</label>
-				<select id="level" ${s.committing ? 'disabled' : ''}>${s.levels.map((l) => `<option value="${l.id}" ${l.id === level ? 'selected' : ''}>${esc(l.label)}</option>`).join('')}</select>
-				<span class="muted small" id="level-detail">${esc(levelInfo?.detail ?? '')}</span></div>
+			<div class="level-row" role="radiogroup" aria-label="Reviewed by you"><span>Reviewed by you</span>
+				<span class="levels">${s.levels.map((l) => `<label title="${esc(l.detail)}"><input type="radio" name="level" value="${l.id}" ${l.id === level ? 'checked' : ''} ${s.committing ? 'disabled' : ''}>${esc(l.label)}</label>`).join('')}</span>
+				<span class="small" id="level-detail"></span></div>
 			<div class="preview small"><span class="muted">First line:</span> <code id="first-line"></code></div>
 			${left ? `<div class="warn left"><b>${left === 1 ? '1 file' : `${left} files`}</b> in ${unstaged.map(name).join(', ')} ${left === 1 ? 'has' : 'have'} unstaged changes and will not be committed. See below.</div>` : ''}
 			${s.review && s.review.pending ? `<div class="muted small">${s.review.pending} of ${s.review.total} review sections are not staged yet.</div>` : ''}
@@ -118,7 +117,11 @@
 		box.value = message;
 		const update = () => {
 			/** @type {HTMLElement} */ (document.getElementById('first-line')).textContent = firstLine() || '(no message)';
-			/** @type {HTMLButtonElement} */ (document.getElementById('commit')).disabled = s.committing || !committing.length || !message.trim();
+			/** @type {HTMLButtonElement} */ (document.getElementById('commit')).disabled = s.committing || !committing.length || !message.trim() || !level;
+			const detail = /** @type {HTMLElement} */ (document.getElementById('level-detail'));
+			detail.textContent = level ? s.levels.find((l) => l.id === level)?.detail : 'Choose how much of this change you read to commit it.';
+			detail.classList.toggle('muted', !!level);
+			detail.classList.toggle('warn', !level);
 		};
 		update();
 		box.addEventListener('input', () => {
@@ -127,12 +130,12 @@
 			persist();
 			update();
 		});
-		document.getElementById('level')?.addEventListener('change', (e) => {
-			level = /** @type {HTMLSelectElement} */ (e.target).value;
-			post('level', { level });
-			/** @type {HTMLElement} */ (document.getElementById('level-detail')).textContent = s.levels.find((l) => l.id === level)?.detail ?? '';
-			update();
-		});
+		root.querySelectorAll('[name="level"]').forEach((r) =>
+			r.addEventListener('change', () => {
+				level = /** @type {HTMLInputElement} */ (r).value;
+				update();
+			})
+		);
 		document.getElementById('commit')?.addEventListener('click', () => post('commit', { message, level }));
 		root.querySelectorAll('[data-act]').forEach((a) =>
 			a.addEventListener('click', () => {

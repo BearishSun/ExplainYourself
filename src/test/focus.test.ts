@@ -10,6 +10,7 @@ import { DEFAULT_REVIEW_RULES } from '../core/guidance';
 import { buildPrompt } from '../core/prompt';
 import { applyFindings, applyReviewerOutcomes, assignFile, buildReviewerPrompt, compilePath, GENERAL_REVIEWER, loadReviewerConfig, planReviewers } from '../core/reviewers';
 import { bySeverity, maxLevel, mergeUpdate, normalizeReview, Review, ReviewSection } from '../core/review';
+import { loadFocusMode, loadSubmoduleSelection, saveFocusMode, saveSubmoduleSelection } from '../core/workspace';
 
 // Reviewer configs are read from the repositories of each test, never from the user's home.
 process.env.USERPROFILE = process.env.HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'explainyourself-home-'));
@@ -251,6 +252,9 @@ test('reviewer config: the last matching area decides, per repository, and the g
 	const none = await loadReviewerConfig([{ prefix: '', root: fs.mkdtempSync(path.join(os.tmpdir(), 'explainyourself-empty-')) }]);
 	assert.deepStrictEqual(none.files, []);
 	assert.deepStrictEqual(assignFile(none, 'a.cpp'), { scrutiny: 'medium', reviewer: GENERAL_REVIEWER });
+	// No reviewer gets a generated file, whatever the areas say.
+	assert.strictEqual(assignFile(none, 'Scripts/Mesh.generated.cs').reviewer, null);
+	assert.strictEqual(of('Source/Editor/B3DScriptWindow.generated.cpp').reviewer, null);
 
 	const changes = { annotatedPath: 'changes.txt', files: [{ path: 'Framework/Source/Core/GpuBackend/Device.cpp', status: 'modified', added: 4, removed: 1 }], submodules: [] } as unknown as Changes;
 	const reviewed = review([section('c1s1', 'Framework/Source/Core/GpuBackend/Device.cpp', 5, 9, { api: false, concerns: [{ tag: 'Docs', text: 'known', severity: 'low' }] })]);
@@ -344,7 +348,17 @@ test('reviewer findings go to the section that holds their line, and a second pa
 	]);
 });
 
-test('sections of high importance are API sections, critical and medium findings and a sample of the implementation, and come first', () => {
+test('focus mode is remembered for one review, next to the submodules', async () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'explainyourself-settings-'));
+	assert.strictEqual(await loadFocusMode(dir), undefined);
+	await saveSubmoduleSelection(dir, ['sub']);
+	await saveFocusMode(dir, '2026-01-01T00:00:00.000Z');
+	assert.deepStrictEqual([await loadFocusMode(dir), await loadSubmoduleSelection(dir)], ['2026-01-01T00:00:00.000Z', ['sub']]);
+	await saveFocusMode(dir, undefined);
+	assert.deepStrictEqual([await loadFocusMode(dir), await loadSubmoduleSelection(dir)], [undefined, ['sub']]);
+});
+
+test('sections of high importance are API sections and critical and medium findings, and come first in focus mode', () => {
 	const sections = [
 		section('api', 'Mesh.h', 1, 20, { api: true }),
 		section('apiContext', 'Types.h', 1, 5, { api: true }),
@@ -358,14 +372,13 @@ test('sections of high importance are API sections, critical and medium findings
 		}),
 		section('medium', 'Mesh.cpp', 100, 140, { api: false, concerns: [{ tag: 'Performance', text: 'p', severity: 'medium' }] }),
 		section('low', 'Mesh.cpp', 150, 190, { api: false, concerns: [{ tag: 'Docs', text: 'd', severity: 'low' }] }),
-		...Array.from({ length: 20 }, (_, i) => section(`impl${i}`, `Impl${i}.cpp`, 1, 10, { api: false }))
+		section('plain', 'Impl.cpp', 1, 10, { api: false })
 	];
 	const r = review(sections);
 	const changed = (s: ReviewSection) => (s.id === 'apiContext' ? 0 : s.newRange!.end - s.newRange!.start + 1);
-	const sampleOf = (found: Map<string, string[]>) => [...found].filter(([, why]) => why.includes('sample')).map(([id]) => id);
-	const none = focusSections(r, changed, 0);
+	const focus = focusSections(r, changed);
 	assert.deepStrictEqual(
-		[...none],
+		[...focus],
 		[
 			['api', ['api']],
 			['critical', ['critical']],
@@ -374,22 +387,9 @@ test('sections of high importance are API sections, critical and medium findings
 		]
 	);
 
-	// 40 + 41 + 41 + 41 + 200 implementation lines; 10% of them is 36.3 lines.
-	const ten = focusSections(r, changed, 10);
-	const sampled = sampleOf(ten);
-	const lines = sampled.reduce((n, id) => n + changed(sections.find((s) => s.id === id)!), 0);
-	assert.ok(lines >= 36.3 && lines < 36.3 + 41, `sampled ${lines} lines`);
-	assert.deepStrictEqual([...focusSections(r, changed, 10).keys()], [...ten.keys()], 'the sample is the same every time');
-	// A larger sample adds to the smaller one.
-	const twenty = sampleOf(focusSections(r, changed, 20));
-	assert.ok(sampled.every((id) => twenty.includes(id)) && twenty.length > sampled.length);
-	assert.strictEqual(focusSections(r, changed, 100).size, sections.length - 1, 'everything with changes');
-	// Another review samples other sections.
-	assert.notDeepStrictEqual(sampleOf(focusSections({ ...r, generatedAt: '2026-02-02T00:00:00.000Z' }, changed, 10)), sampled);
-
 	// A category lists its focus sections first; both groups keep the order of the review.
 	assert.deepStrictEqual(
-		focusFirst(sections, none)
+		focusFirst(sections, focus)
 			.map((s) => s.id)
 			.slice(0, 6),
 		['api', 'critical', 'read', 'medium', 'apiContext', 'low']
@@ -403,6 +403,7 @@ test('sections of high importance are API sections, critical and medium findings
 	assert.ok(isApiSection(section('x', 'a/Mesh.hpp', 1, 2)));
 	assert.ok(isApiSection(section('x', 'docs/guide.md', 1, 2)));
 	assert.ok(!isApiSection(section('x', 'a/Mesh.cpp', 1, 2)));
+	assert.ok(!isApiSection(section('x', 'a/Mesh.generated.h', 1, 2, { api: true })));
 	assert.ok(!isApiSection(section('x', 'a/Mesh.h', 1, 2, { api: false })));
 });
 

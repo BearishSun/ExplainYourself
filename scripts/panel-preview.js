@@ -38,8 +38,7 @@ for (let c = 0, i = 0; i < total; c++) {
 			focus: [
 				...(s % 4 === 0 ? ['api'] : []),
 				...(i % 16 === 5 ? ['read'] : []),
-				...(i % 8 === 1 ? ['critical'] : i % 4 === 1 && i % 3 === 0 ? ['medium'] : []),
-				...(s % 4 !== 0 && i % 4 !== 1 && i % 11 === 3 ? ['sample'] : [])
+				...(i % 8 === 1 ? ['critical'] : i % 4 === 1 && i % 3 === 0 ? ['medium'] : [])
 			],
 			category: `Category ${c}`,
 			nearby: i % 3 === 0 ? 2 : 0
@@ -50,13 +49,15 @@ for (let c = 0, i = 0; i < total; c++) {
 	categories.push({ id: `c${c}`, title: `Category ${c}`, oldBehavior: 'Before.', newBehavior: 'After.', concerns, staged: done, total: sections.length, added: sections.reduce((n, x) => n + x.added, 0), removed: sections.reduce((n, x) => n + x.removed, 0), changed: sections.reduce((n, x) => n + x.changed, 0), sections });
 }
 const noReview = total === 0;
-// The sections of high importance of each category come first, and findings are listed from the highest level down.
+// In focus mode (PREVIEW_FOCUS=1), the sections of high importance of each category come first; findings are listed from the highest level down.
 const LEVELS = ['low', 'read', 'medium', 'critical'];
 for (const c of categories) {
 	for (const x of c.sections) {
 		x.concerns.sort((a, b) => LEVELS.indexOf(b.level) - LEVELS.indexOf(a.level));
 	}
-	c.sections = [...c.sections.filter((x) => x.focus.length), ...c.sections.filter((x) => !x.focus.length)];
+	if (process.env.PREVIEW_FOCUS) {
+		c.sections = [...c.sections.filter((x) => x.focus.length), ...c.sections.filter((x) => !x.focus.length)];
+	}
 	const first = c.sections.filter((x) => x.focus.length);
 	c.focus = { staged: first.filter((x) => x.status === 'staged').length, total: first.length };
 }
@@ -77,7 +78,7 @@ const state = {
 	model: 'claude-sonnet-5-5',
 	effort: 'high',
 	canCommit: true,
-	focus: { percent: 8 },
+	focusMode: !!process.env.PREVIEW_FOCUS,
 	generation: process.env.PREVIEW_FOLLOW_UP ? { running: true, followUp: true, error: null, log: [{ kind: 'status', message: 'Validating review…' }, { kind: 'status', message: '4 change(s) in 2 file(s) have no section; asking the review session to cover them…' }, { kind: 'tool', message: 'Read coverage.md' }] } : null,
 	uncovered: [],
 	review: noReview ? null : {

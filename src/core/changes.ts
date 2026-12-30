@@ -1,6 +1,7 @@
 import { promises as fs } from 'fs';
 import * as path from 'path';
 import { FileDiff, LineRange, parseDiff } from './diff';
+import { isGeneratedFile } from './focus';
 import { DELETED, fingerprint, reviewDir } from './review';
 import { addedLineKey } from './sessions';
 import { P4ChangeInfo } from './vcs';
@@ -95,6 +96,25 @@ function renderDiff(diff: FileDiff, status: ChangedFile['status']): string {
 	return out.join('\n');
 }
 
+/**
+ * The ranges of a section that covers a whole file with all of its changes: its working tree lines, and the old
+ * lines up to the last removed one. `content` is the working tree version, null for a deleted file.
+ */
+export function wholeFileRanges(diff: FileDiff | undefined, content: string | null): { newRange?: LineRange; oldRange?: LineRange } {
+	const count = content ? content.split('\n').length - (content.endsWith('\n') ? 1 : 0) : 0;
+	const removed = (diff?.hunks ?? []).flatMap((h) => h.lines).reduce((n, l) => (l.type === '-' ? Math.max(n, l.oldLine) : n), 0);
+	return { ...(count > 0 ? { newRange: { start: 1, end: count } } : {}), ...(removed > 0 ? { oldRange: { start: 1, end: removed } } : {}) };
+}
+
+/** What the annotated diff shows of a generated file: not its content, only the lines of the section it gets. */
+function renderGenerated(diff: FileDiff, file: ChangedFile, content: string | null): string {
+	const { newRange, oldRange } = wholeFileRanges(diff, content);
+	const lines = [newRange ? `newStart ${newRange.start}, newEnd ${newRange.end}` : '', oldRange ? `oldStart ${oldRange.start}, oldEnd ${oldRange.end}` : ''].filter(Boolean).join(', ');
+	return `=== FILE: ${file.path} (${file.oldPath ? `renamed from ${file.oldPath}` : file.status})
+(generated file, not reviewed; content not shown: +${file.added} -${file.removed}${lines ? `. Lines of its section: ${lines}` : ''})
+`;
+}
+
 /** HEAD -> working tree diff of one repository, with root-relative paths. Hidden submodule entries are left out. */
 async function partDiff(ws: Workspace, part: WorkspacePart, context: number): Promise<FileDiff[]> {
 	const { repo, prefix } = part;
@@ -165,8 +185,11 @@ export async function buildChangeSet(ws: Workspace): Promise<ChangeSet> {
 					: d.oldPath !== d.newPath
 						? 'renamed'
 						: 'modified';
-		files.push({ path: d.path, oldPath: status === 'renamed' ? d.oldPath! : undefined, status, added, removed });
-		sections.push(renderDiff(d, status));
+		const file: ChangedFile = { path: d.path, oldPath: status === 'renamed' ? d.oldPath! : undefined, status, added, removed };
+		files.push(file);
+		sections.push(
+			isGeneratedFile(d.path) && !d.binary ? renderGenerated(d, file, await fs.readFile(ws.absPath(d.path), 'utf8').catch(() => null)) : renderDiff(d, status)
+		);
 	}
 
 	const diffs = new Map(zeroDiffs.flat().map((d) => [d.path, d]));
@@ -190,23 +213,25 @@ export async function buildChangeSet(ws: Workspace): Promise<ChangeSet> {
 		if (lines[lines.length - 1] === '') {
 			lines.pop();
 		}
-		files.push({ path: e.path, status: 'untracked', added: lines.length, removed: 0 });
+		const added: ChangedFile = { path: e.path, status: 'untracked', added: lines.length, removed: 0 };
+		files.push(added);
 		const out = [`=== FILE: ${e.path} (untracked new file)`, `@@ old 0,0 new 1,${lines.length}`];
 		lines.slice(0, MAX_UNTRACKED_LINES).forEach((l, i) => out.push(`${'      '} ${pad(i + 1, 6)} +| ${l}`));
 		if (lines.length > MAX_UNTRACKED_LINES) {
 			out.push(`... ${lines.length - MAX_UNTRACKED_LINES} more lines; read the file directly.`);
 		}
 		out.push('');
-		sections.push(out.join('\n'));
 
 		// Untracked files count as fully added for coverage checks.
-		diffs.set(e.path, {
+		const diff: FileDiff = {
 			oldPath: null,
 			newPath: e.path,
 			path: e.path,
 			binary: false,
 			hunks: [{ oldStart: 0, oldCount: 0, newStart: 1, newCount: lines.length, lines: lines.map((t, i) => ({ type: '+', text: t, oldLine: 0, newLine: i + 1 })) }]
-		});
+		};
+		diffs.set(e.path, diff);
+		sections.push(isGeneratedFile(e.path) ? renderGenerated(diff, added, content.toString('utf8')) : out.join('\n'));
 	}
 
 	const reviewed: ReviewedFiles = { fingerprints: {}, contents: new Map() };

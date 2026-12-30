@@ -2,7 +2,7 @@
   "name": "explain-yourself",
   "displayName": "Explain Yourself: AI Code Review Assistant",
   "description": "AI-assisted code review helper tool: Claude explains your uncommitted changes category by category and flags code smells, and you stage hunks and lines as you accept them.",
-  "version": "0.3.2",
+  "version": "0.3.6",
   "publisher": "MarkoPintera",
   "license": "MIT",
   "repository": {
@@ -723,13 +723,6 @@
           "type": "boolean",
           "default": true,
           "description": "After a new review, check the code again in passes: one agent looks for one kind of problem per pass (correctness, architecture, performance, documentation, code style, and the passes of the repository) and adds its findings. A new agent that wrote the review runs them itself; after a review by a fork of the coding session, a new agent is started for them. Off: the review checks for the same kinds of problems while it is written, in one turn, which is cheaper and less thorough."
-        },
-        "explainYourself.spotCheckPercent": {
-          "type": "number",
-          "default": 8,
-          "minimum": 0,
-          "maximum": 100,
-          "description": "Percentage of the changed implementation lines that the \"High importance\" region of the categories includes as a random sample, next to the public API and the code with findings. Read the sample to judge how well the reviewer agents do their job."
         },
         "explainYourself.sessionSearchDays": {
           "type": "number",
